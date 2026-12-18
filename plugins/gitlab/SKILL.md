@@ -1,0 +1,9 @@
+## GitLab.com
+
+Use the authorized workspace glab CLI. Verify the GitLab.com account with `glab auth status --hostname gitlab.com` and `glab api --hostname gitlab.com user` before acting. Check the connected account and report any mismatch. Use the authorized project, including its full subgroup path. Do not publish or merge without authorization.
+
+Call orchestrator_read with gitlab/repos/GROUP/PROJECT/merge_requests/IID for MR details or add /notes/1 for paginated comments. Follow next_resource while present. Use `glab mr view IID -R GROUP/PROJECT` and `glab mr diff IID -R GROUP/PROJECT` for context. Read the complete discussion with `glab api --hostname gitlab.com --paginate projects/ENCODED_PATH/merge_requests/IID/discussions`. Encode slashes as %2F in API paths. Match the note ID from #note_ID to its discussion. Human messages require orchestrator_ack before substantial work. Do not acknowledge bots, system messages or CI. Check the original thread for an existing response.
+
+Use `glab mr create -R GROUP/PROJECT --source-branch BRANCH --target-branch BASE --title TITLE --description DESCRIPTION` when authorized. Verify the MR author, project, branch and web_url. Immediately report progress with one artifact `{ kind: "gitlab.merge_request", ref: "https://gitlab.com/GROUP/PROJECT/-/merge_requests/IID" }` per MR. Use the project-local iid, never the instance-wide id. Keep the original requester informed through the orchestration tools.
+
+When a discussion requires a reply, use `glab api --hostname gitlab.com --method POST projects/ENCODED_PATH/merge_requests/IID/discussions/DISCUSSION_ID/notes -f body=TEXT`. Resolve only eligible resolvable discussions with PUT to the discussion and resolved=true. Verify each write by reading the resulting discussion or MR. Identify automated messages as such. Never post a second terminal notice.

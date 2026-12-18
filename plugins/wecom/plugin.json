@@ -1,0 +1,8 @@
+{
+  "id": "wecom-bot",
+  "name": "WeCom Bot",
+  "version": "1.0.0",
+  "origin": "https://qyapi.weixin.qq.com",
+  "capabilities": ["message.send"],
+  "frontend": { "settings": "index.html", "size": "small" }
+}

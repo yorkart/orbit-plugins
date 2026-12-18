@@ -1,0 +1,8 @@
+{
+  "id": "feishu-bot",
+  "name": "Feishu Bot",
+  "version": "1.0.0",
+  "origin": "https://open.feishu.cn",
+  "capabilities": ["message.send"],
+  "frontend": { "settings": "index.html", "size": "medium" }
+}

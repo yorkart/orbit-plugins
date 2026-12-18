@@ -1,0 +1,79 @@
+name: Plugin release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugins-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ORBIT_RELEASE: v${{ github.run_id }}-${{ github.run_attempt }}
+  ORBIT_BASE_URL: https://github.com/${{ github.repository }}/releases/download/v${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          repository: yorkart/orbit-sdk
+          ref: v0.2.0
+          path: sdk-tools
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 24.22.2
+      - name: Install the SDK archive
+        run: |
+          npm --prefix sdk-tools ci --ignore-scripts --no-audit --no-fund
+          (cd sdk-tools && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")
+          npm install --ignore-scripts --no-save --no-audit --no-fund "$RUNNER_TEMP/yorkart-orbit-sdk-0.2.0.tgz"
+      - name: Validate and build the complete registry
+        run: |
+          npm run validate
+          npm run build
+          npm test
+          (cd dist && sha256sum -c checksums.txt)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: orbit-plugins
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: orbit-plugins
+          path: dist
+      - name: Publish versioned assets and update the latest registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -c checksums.txt)
+          # A retried publish job may consume artifacts produced in an earlier attempt.
+          tag=$(jq -er '.version' dist/registry.json)
+          [[ "$tag" =~ ^v${GITHUB_RUN_ID}-[0-9]+$ ]]
+          current=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is already on main. Skipping release."
+            exit 0
+          fi
+          gh release create "$tag" dist/*.orbit dist/registry.json dist/checksums.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
+            --title "Orbit plugins $tag" --generate-notes

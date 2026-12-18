@@ -1,0 +1,10 @@
+{
+  "name": "orbit-plugins",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "validate": "orbit-plugin validate plugins",
+    "build": "node scripts/release.js",
+    "test": "node --test test/*.test.js"
+  }
+}

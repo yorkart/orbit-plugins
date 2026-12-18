@@ -1,0 +1,8 @@
+{
+  "id": "gitlab", "name": "GitLab", "version": "1.0.2",
+  "origin": "https://gitlab.com",
+  "git": {
+    "noun": "MR", "reviewPath": "-/merge_requests", "replies": true, "artifact": "merge_request",
+    "features": ["context", "preflight", "markdown-mentions"]
+  }
+}

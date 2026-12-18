@@ -1,0 +1,39 @@
+<style>
+  body { font: 14px system-ui; margin: 20px; background: white; color: #20354d }
+  form,label { display: grid; gap: 14px }
+  input,button { font: inherit; padding: 10px; border: 1px solid #bccbd8; border-radius: 7px }
+  button { background: #165bc7; color: white }
+  :root { color-scheme: light dark }
+  @media (prefers-color-scheme: dark) {
+    body { background: #25272a; color: #e8ebee }
+    input { border-color: #44484d; background: #1d1f21; color: inherit }
+    output { color: #ff9999 }
+  }
+  input { min-width: 0 }
+  button:disabled { opacity: .55 }
+</style>
+<form>
+  <label>Webhook key · 企业微信群机器人密钥<input type="password" autocomplete="new-password"></label>
+  <button type="button" disabled>Save · 保存</button><output role="alert"></output>
+</form>
+<script>
+const form = document.querySelector('form'), key = form.querySelector('input'), button = form.querySelector('button');
+const output = form.querySelector('output');
+key.oninput = () => orbit.setDirty(true);
+orbit.ready().then(() => orbit.getConfig()).then(({ revision, configured }) => {
+  key.required = !configured;
+  if (configured) key.placeholder = '••••••••';
+  button.disabled = false;
+  button.onclick = async () => {
+    if (!form.reportValidity()) return;
+    button.disabled = true;
+    try {
+      await orbit.saveConfig({}, revision, key.value || undefined);
+      await orbit.close();
+    } catch (error) { output.textContent = error.message; button.disabled = false; }
+  };
+}).catch(error => output.textContent = error.message);
+form.onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); button.click(); }
+};
+</script>
