@@ -1,27 +1,75 @@
 # Orbit plugins
 
-This repository publishes a v1 connector registry. Orbit Server preinstalls a pinned copy of the GitHub and GitLab packages so that existing subscriptions also work offline. Feishu Bot sends messages to a chat. WeCom Bot uses a group webhook. Personal WeChat and the Feishu listener retain their existing setup in Orbit.
+This repository maintains the Orbit Plugin API v2 implementations.
+`plugins/` builds installable GitHub, GitLab, Feishu Bot and WeCom Bot packages.
+`providers/` supplies the pinned Feishu application and personal WeChat programs.
+The SDK performs network and command I/O in a dedicated worker per connection.
+Only the pinned provider can use the managed Feishu tool and profile. The server
+authorizes calls, selects credentials and owns durable consumer offsets.
 
 ## Use
 
 Open **Settings → Plugins**. Refresh the official source, import selected .orbit archives with their matching registry.json or register an enterprise HTTPS source. Review the origin, permissions and digest before installing a package. Refreshing a catalog leaves installed versions in place. GitHub and GitLab updates use the official source. A local import skips identical preinstalled packages and rejects changes to their protected IDs.
 
-Restart Server after changing installed Git plugins. Configure the account, repositories and admission policy in **Assistant → Connectors** for each namespace. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
+Restart Server after changing installed Git plugins. Create global accounts in **Settings → Plugins**. Choose a connection, repository scope and admission policy in each namespace under **Assistant → Subscriptions**. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
 
-For message delivery, create destinations in **Settings → Connections** and select them for task completion or automation failure notifications.
+For message delivery, create or reuse connections in **Settings → Notifications** and select them for task completion or automation failure notifications.
+
+## IM operations
+
+The provider manifests declare the public operations that Orbit can call.
+The snapshot build validates every declared operation and authentication
+handler against the SDK map. The Feishu profile uses `app_secret` and the
+WeChat profile uses `qr`. The latter checks that a restored scan matches
+the existing account and user before returning a restoration result.
+
+| Program | Notifications | Subscriptions | Other operations |
+| --- | --- | --- | --- |
+| Feishu application | Yes | Yes | Replies, reactions, history, context, image downloads, chats and members |
+| Personal WeChat | Yes | No | QR pairing and refresh of the scanner's private delivery context |
+| Feishu Bot and WeCom Bot packages | Yes | No | Webhook delivery |
+
+The Feishu program converts live events and history into the same `ImMessage`
+and normalizes context rows, image references and delivery receipts before
+they cross the worker boundary. It omits the bot's own messages from
+history while retaining explicit deletions and per-item failures. Replies,
+reactions and downloads receive the original chat ID. A failed reaction cannot substitute for a
+text reply. WeChat's `receive` handles session refresh and never publishes
+assistant events.
 
 ## Build
 
 Use Node 24. Install the SDK archive built with `npm pack` in the SDK repository.
 
 ```sh
-npm install --no-save --ignore-scripts /path/to/yorkart-orbit-sdk-0.2.0.tgz
+npm install --no-save --ignore-scripts /path/to/yorkart-orbit-sdk-2.0.0.tgz
 npm run validate
 npm run build
 npm test
 ```
 
-The tests use local fixtures. Verify actual API permissions, rate limits and delivery before enabling production subscriptions. To update the release snapshot for Orbit Server, run `node scripts/git-snapshot.js > default-git.json` after a successful build. Copy that file into Server's `src/modules/plugins/` directory and run its Git connector tests. Only generated package data crosses the repository boundary.
+Tests use local fixtures. Verify live permissions, rate limits and delivery before
+enabling production subscriptions. After a successful build, copy both
+`dist/default-git.json` and `dist/providers.json` to Orbit's
+`server/backend/src/modules/plugins/` directory. The snapshot script verifies
+Git archive checksums and builds the pinned provider table from this checkout.
+Review the generated programs and the SDK runner together. Copy `runner.mjs`,
+`engine.mjs`, `command.mjs`, `storage.mjs` and `im.json` from the matching SDK release
+into the same server directory. A registry entry cannot replace a pinned program.
+
+The server invokes each handler with JSON. The local SDK provides `this.http`,
+`this.exec`, `this.storage` and `this.secrets`. The worker emits ordered events
+and a terminal result or error. It never requests an operation from the server.
+
+- GitHub and GitLab implement `GitHandlers`. Use `this.publish` to send a batch
+  with an optional opaque checkpoint. The server validates scope and commits
+  progress per consumer. Retried batches can contain known native IDs.
+- The Feishu worker owns authentication, CLI arguments, response decoding,
+  paged discovery, history, live events, attachments, cards and replies. It
+  emits readiness and normalized IM messages through `this.emit`.
+- The WeChat worker handles QR login, authenticated requests, direct scanner
+  context and stale-session detection. It returns an explicit retry decision.
+  The server persists invalidation before retrying with the same delivery ID.
 
 ## Release
 
@@ -36,14 +84,20 @@ Local builds use relative URLs. Serve the files side by side or select the desir
 with the index for offline import. For a versioned build set `ORBIT_RELEASE` and
 `ORBIT_BASE_URL` before running build and test.
 
-The GitHub Actions workflow requires the `v0.2.0` tag in `yorkart/orbit-sdk`.
-It packs the SDK from that tag. Pull requests build and test with read permissions.
-A successful push to main or manual run on main publishes the complete build as one
-GitHub Release. Each index points to that tag's packages. The stable index URL is
+The build workflow packs the SDK from a pinned commit of `yorkart/orbit-sdk`.
+Update the pin and the Server snapshots together when changing the contract.
+Pull requests and pushes to `main` validate, test and upload the `orbit-plugins`
+workflow artifact with read-only permissions. They leave the official registry unchanged.
+Manual runs also build only by default.
+
+Once the Server supports the v2 registry, open **Actions → Plugin release → Run workflow**,
+select `main` and enable `publish_latest`. The publish job checks the build's checksums
+and skips publication if `main` has advanced. It creates one GitHub Release and updates
+`latest`. Each index points to that tag's packages. The stable index URL is
 `https://github.com/yorkart/orbit-plugins/releases/latest/download/registry.json`.
 
 ## Private Git platforms
 
 Place the plugins you intend to distribute in your own project. For a compatible internal GitLab instance, copy the gitlab plugin directory into plugins/, assign a unique permanent ID, change the display name and HTTPS origin, update SKILL.md and rebuild. The default web origin matches the API origin. For GitHub-compatible services with a separate API host, set git.webOrigin as well. Adapt endpoint paths if the internal service uses an API prefix. The SDK provides both the ID and web origin to handlers as this.platform.
 
-Host the generated registry.json or provide your own index following the SDK schema. You can store archives separately and use any publishing pipeline. Keep all credentials in Orbit, outside the package. Reserve the IDs github and gitlab for the public platforms. Private plugins use separate namespace credentials.
+Host the generated registry.json or provide your own index following the SDK schema. You can store archives separately and use any publishing pipeline. Keep all credentials in Orbit, outside the package. Reserve the IDs github and gitlab for the public platforms. Credentials belong to the global connection UUID. Namespaces retain independent subscription scopes and progress.

@@ -12,8 +12,8 @@ const plugins = catalog.plugins.map(item => {
   return { plugin: decodeBundle(bytes), bytes, item };
 });
 for (const { plugin, bytes, item } of plugins) {
-  test(plugin.id + ' registry digest and entry points', () => {
-    assert.equal(catalog.schemaVersion, 1);
+  test(plugin.id + ' registry digest and entry points', async () => {
+    assert.equal(catalog.schemaVersion, 2);
     assert.equal(createHash('sha256').update(bytes).digest('hex'), item.distribution.sha256);
     assert.equal(bytes.length, item.distribution.size);
     assert.equal(plugin.id, item.id);
@@ -22,103 +22,116 @@ for (const { plugin, bytes, item } of plugins) {
     // Only test local source from this checkout. Server uses its own isolated runtime.
     const methods = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
     if (plugin.git) {
-      const op = methods.identity({ token: 'test' });
-      assert.match(op.next().value.path, /\/user$/);
-      assert.equal(op.next({ id: 17, login: 'test', username: 'test' }).value.id, '17');
+      methods.http = methods.publish = async ({ path }) => {
+        assert.match(path, /\/user$/);
+        return { id: 17, login: 'test', username: 'test' };
+      };
+      assert.equal((await methods.identity({ token: 'test' })).id, '17');
       const ref = { repository: 'org/project', number: 3, url: methods.platform.webOrigin + '/org/project/' + plugin.git.reviewPath + '/3' };
       const input = { token: 'test', repository: ref.repository, identity: { id: '17', login: 'test' }, ref, trackState: true,
         since: '2026-01-01', until: '2026-02-01', access: {}, bots: [], tracked: [] };
-      const run = op => {
+      const run = async (name, args) => {
         const events = [], requests = [];
-        let result = op.next();
-        while (!result.done) {
-          const { publish, path, response } = result.value;
-          if (publish) {
-            events.push(...publish);
-            result = op.next();
-            continue;
-          }
-          requests.push(result.value);
+        methods.http = methods.publish = async operation => {
+          const { publish, path, response } = operation;
+          if (publish) { events.push(...publish); return; }
+          requests.push(operation);
           assert.ok(requests.length < 12);
-          const data = /\/3$/.test(path) ? { web_url: ref.url, state: 'closed', closed_at: '2026-01-05', head: { sha: 'abc' } }
+          return /\/3$/.test(path) ? { web_url: ref.url, state: 'closed', closed_at: '2026-01-05', head: { sha: 'abc' } }
             : response === 'checks' ? { check_runs: [] } : response === 'page' ? { data: [], next: '' } : [];
-          result = op.next(data);
-        }
-        return { events: Array.isArray(result.value) ? events.concat(result.value) : events, requests, value: result.value };
+        };
+        const value = await methods[name](args);
+        return { events: Array.isArray(value) ? events.concat(value) : events, requests, value };
       };
-      const intake = run(methods.pollIntake(input));
+      const intake = await run('pollIntake', input);
       assert.match(intake.requests[0].path, /issues|merge_requests/);
       assert.equal(intake.events.length, 0);
-      const pull = run(methods.pollPull(input));
+      const pull = await run('pollPull', input);
       assert.equal(pull.events[0].outcome, 'closed');
       assert.equal(pull.events[0].number, 3);
       const reply = { ...input, address: {}, text: 'done', marker: '<!-- fixture -->' };
-      const prepare = run(methods.prepareReply(reply));
+      const prepare = await run('prepareReply', reply);
       assert.ok(prepare.requests.every(req => !req.method || req.method === 'GET'));
-      const sent = run(methods.reply({ ...reply, plan: prepare.value }));
+      const sent = await run('reply', { ...reply, plan: prepare.value });
       assert.equal(sent.requests.length, 1);
       assert.equal(sent.requests[0].method, 'POST');
       assert.equal(sent.requests[0].body.body, 'done\n\n<!-- fixture -->');
       assert.equal(sent.value, true);
     } else {
-      assert.match(plugin.frontend.html, /orbit.connect.v1/);
-      const op = methods.send({ secret: 'test', config: { appId: 'test', chat: 'room' }, message: { title: 'OK', fields: [], body: 'done' } });
-      let step = op.next();
-      if (step.value.path.includes('token')) step = op.next({ code: 0, tenant_access_token: 'test' });
-      assert.equal(step.value.method, 'POST');
-      assert.equal(op.next({ code: 0, errcode: 0 }).value, true);
+      assert.match(plugin.frontend.html, /orbit.connect.v2/);
+      methods.http = methods.publish = async ({ path, method }) => {
+        if (path.includes('token')) return { code: 0, tenant_access_token: 'test' };
+        assert.equal(method, 'POST');
+        return { code: 0, errcode: 0 };
+      };
+      assert.equal(await methods.send({ secret: 'test', config: { appId: 'test', chat: 'room' }, message: { title: 'OK', fields: [], body: 'done' } }), true);
     }
   });
 }
 
-test('GitLab handler follows paginated discussions and carries the last acknowledged page', () => {
+function gitlab() {
   const { plugin } = plugins.find(row => row.plugin.id === 'gitlab');
-  const methods = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
+  return vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
+}
+
+test('GitLab follows paginated discussions and carries the last acknowledged page', async () => {
+  const api = gitlab(), requests = [], batches = [];
   const ref = { repository: 'group/nested/repo', number: 3, url: 'https://gitlab.com/group/nested/repo/-/merge_requests/3' };
-  const op = methods.pollPull({ ref, continuation: '3', token: 'test', bots: [], identity: { id: '1' } });
-  assert.match(op.next().value.path, /page=3$/);
   const note = { author: { id: 2, username: 'alice' }, id: 8, created_at: '2026-01-05', body: 'ok' };
-  const page = op.next({ data: [{ id: 'd', notes: [note] }], next: '4' }).value;
-  assert.equal(page.next, '4');
-  assert.equal(page.publish[0].address.discussion, 'd');
-  assert.match(op.next().value.path, /page=4$/);
-  assert.equal(op.next({ data: [], next: '' }).value.next, '');
-  assert.equal(op.next().done, true);
+  api.http = api.publish = async operation => {
+    if (operation.publish) { batches.push(operation); return; }
+    requests.push(operation.path);
+    return requests.length === 1 ? { data: [{ id: 'd', notes: [note] }], next: '4' } : { data: [], next: '' };
+  };
+  await api.pollPull({ ref, continuation: '3', token: 'test', bots: [], identity: { id: '1' } });
+  assert.match(requests[0], /page=3$/);
+  assert.equal(batches[0].next, '4');
+  assert.equal(batches[0].publish[0].address.discussion, 'd');
+  assert.match(requests[1], /page=4$/);
+  assert.equal(batches[1].next, '');
 });
 
-test('GitLab repository checkpoints resume inside an MR and recover when the anchor moves', () => {
-  const { plugin } = plugins.find(row => row.plugin.id === 'gitlab');
-  const api = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
-  const repository = 'org/repo';
+test('GitLab repository checkpoints resume inside an MR and recover when the anchor moves', async () => {
+  const api = gitlab(), repository = 'org/repo';
   const input = { repository, tracked: [], token: 'fixture', identity: { id: '1' }, bots: [], since: '2026-01-01', until: '2026-02-01' };
   const row = iid => ({ id: iid, iid, web_url: 'https://gitlab.com/org/repo/-/merge_requests/' + iid });
-  const start = continuation => {
-    const op = api.pollIntake({ ...input, continuation });
-    const url = new URL(op.next().value.path, plugin.origin);
-    assert.equal(url.searchParams.get('updated_before'), input.until);
-    assert.equal(url.searchParams.get('updated_after'), input.since);
-    return op;
+  const run = async (continuation, rows, next = '') => {
+    const paths = [], checkpoints = [];
+    api.http = api.publish = async operation => {
+      if (operation.publish) { checkpoints.push(operation.checkpoint); return; }
+      paths.push(operation.path);
+      assert.ok(paths.length < 10);
+      if (operation.path.includes('/discussions')) return { data: [{ id: String(paths.length), notes: [] }], next: paths.length === 2 ? next : '' };
+      const url = new URL(operation.path, 'https://gitlab.com');
+      assert.equal(url.searchParams.get('updated_before'), input.until);
+      assert.equal(url.searchParams.get('updated_after'), input.since);
+      return { data: rows.map(row) };
+    };
+    await api.pollIntake({ ...input, continuation });
+    return { paths, checkpoint: checkpoints[0] };
   };
-  const first = start();
-  assert.match(first.next({ data: [row(5), row(6)] }).value.path, /5\/discussions.*page=1$/);
-  const partial = first.next({ data: [{ id: 'd', notes: [] }], next: '2' }).value.checkpoint;
-  const next = start(partial);
-  assert.match(next.next({ data: [row(5), row(6)] }).value.path, /5\/discussions.*page=2$/);
-  const complete = next.next({ data: [], next: '' }).value.checkpoint;
-  assert.match(start(complete).next({ data: [row(5), row(6)] }).value.path, /6\/discussions.*page=1$/);
-  const shifted = start(complete);
-  assert.match(shifted.next({ data: [row(6)] }).value.path, /merge_requests\?.*page=1$/);
-  assert.match(shifted.next({ data: [row(6)] }).value.path, /6\/discussions.*page=1$/);
+  const first = await run(undefined, [5, 6], '2');
+  assert.match(first.paths[1], /5\/discussions.*page=1$/);
+  const next = await run(first.checkpoint, [5, 6]);
+  assert.match(next.paths[1], /5\/discussions.*page=2$/);
+  const complete = await run(next.checkpoint, [5, 6]);
+  assert.match(complete.paths[1], /6\/discussions.*page=1$/);
+  const shifted = await run(next.checkpoint, [6]);
+  assert.match(shifted.paths[1], /merge_requests\?.*page=1$/);
+  assert.match(shifted.paths[2], /6\/discussions.*page=1$/);
 });
 
-test('GitLab preflight stops on a matching reply across discussion pages', () => {
-  const { plugin } = plugins.find(row => row.plugin.id === 'gitlab');
-  const methods = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
-  const op = methods.prepareReply({ token: 'fixture', ref: { repository: 'group/repo', number: 7 },
+test('GitLab reply deduplication stops on a matching reply across discussion pages', async () => {
+  const api = gitlab(), paths = [];
+  api.http = api.publish = async ({ path }) => {
+    paths.push(path);
+    assert.ok(paths.length <= 2);
+    return paths.length === 1 ? { data: [{ id: 'another', notes: [] }], next: '2' } :
+      { data: [{ id: 'target', notes: [{ author: { id: 17 }, body: 'delivery-1' }] }], next: '3' };
+  };
+  const result = await api.prepareReply({ token: 'fixture', ref: { repository: 'group/repo', number: 7 },
     identity: { id: '17' }, marker: 'delivery-1', address: { discussion: 'target' } });
-  assert.match(op.next().value.path, /page=1$/);
-  assert.match(op.next({ data: [{ id: 'another', notes: [] }], next: '2' }).value.path, /page=2$/);
-  const end = op.next({ data: [{ id: 'target', notes: [{ author: { id: 17 }, body: 'delivery-1' }] }], next: '3' });
-  assert.equal(end.done, true);
-  assert.equal(end.value, 'sent');
+  assert.match(paths[0], /page=1$/);
+  assert.match(paths[1], /page=2$/);
+  assert.equal(result, 'sent');
 });

@@ -1,42 +1,41 @@
 ({
-  *api(token, path, options = {}) {
-    return yield { path: '/api/v4/' + path, headers: { 'private-token': token }, ...options };
+  async api(token, path, options = {}) {
+    return await this.http({ path: '/api/v4/' + path, headers: { 'private-token': token }, ...options });
   },
   project(repository) { return 'projects/' + encodeURIComponent(repository) + '/merge_requests'; },
   path(ref) { return this.project(ref.repository) + '/' + ref.number; },
   userId(user, identity) {
-    return identity.legacy ? (user?.username || '').toLowerCase() : String(user?.id ?? '');
+    return String(user?.id ?? '');
   },
-  *identity({ token }) {
-    const user = yield* this.api(token, 'user');
+  async identity({ token }) {
+    const user = await this.api(token, 'user');
     return { id: String(user.id ?? ''), login: user.username };
   },
-  *verify({ token, repository }) {
-    const rows = yield* this.api(token, this.project(repository) + '?scope=all&per_page=1');
+  async verify({ token, repository }) {
+    const rows = await this.api(token, this.project(repository) + '?scope=all&per_page=1');
     return Array.isArray(rows);
   },
-  *eachPage(token, path, consume, start = '1') {
+  async eachPage(token, path, consume, start = '1') {
     const seen = new Set();
     for (let page = Number(start); ; page++) {
       if (!Number.isSafeInteger(page) || page < 1) throw Error('Invalid page');
       const query = (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page;
-      const { data: rows, next } = yield* this.api(token, path + query, { response: 'page' });
+      const { data: rows, next } = await this.api(token, path + query, { response: 'page' });
       if (!Array.isArray(rows) || rows.length && seen.has(rows[0].id)) throw Error('Invalid page');
       if (rows.length) seen.add(rows[0].id);
       const more = next ?? (rows.length === 100 ? String(page + 1) : '');
       if (more && (!rows.length || more !== String(page + 1))) throw Error('Invalid pagination');
-      const action = consume.call(this, { rows, more, page });
-      const proceed = typeof action === 'boolean' ? action : yield* action;
+      const proceed = await consume.call(this, { rows, more, page });
       if (proceed === false || !more) return;
     }
   },
-  *details({ token, ref }) {
-    const mr = yield* this.api(token, this.path(ref));
+  async details({ token, ref }) {
+    const mr = await this.api(token, this.path(ref));
     if (mr.web_url?.toLowerCase().split(/[?#]/)[0].replace(/\/$/, '') !== ref.url) throw Error('Different MR');
     return mr;
   },
-  *facts(input) {
-    const mr = yield* this.details(input);
+  async facts(input) {
+    const mr = await this.details(input);
     if (!['opened', 'closed', 'merged'].includes(mr.state)) throw Error('Unknown MR state');
     return { url: mr.web_url, state: mr.state === 'opened' ? 'open' : 'closed',
       authorId: this.userId(mr.author, input.identity), branch: mr.source_branch || '',
@@ -54,8 +53,8 @@
         ...(discussion && !discussion.individual_note && { discussion: String(discussion.id) }) },
       meta: { root, ...(discussion && { discussion: String(discussion.id) }) } };
   },
-  *discussions(input, ref, checkpoint) {
-    yield* this.eachPage(input.token, this.path(ref) + '/discussions', function* ({ rows, more }) {
+  async discussions(input, ref, checkpoint) {
+    await this.eachPage(input.token, this.path(ref) + '/discussions', async function ({ rows, more }) {
       const events = [];
       for (const discussion of rows) {
         if (!Array.isArray(discussion.notes) || !discussion.id) throw Error('Invalid discussion');
@@ -64,23 +63,23 @@
           if (event) events.push(event);
         }
       }
-      yield checkpoint ? { publish: events, checkpoint: checkpoint(more) } : { publish: events, next: more };
+      await this.publish(checkpoint ? { publish: events, checkpoint: checkpoint(more) } : { publish: events, next: more });
     }, input.continuation);
   },
-  *pollIntake(input) {
+  async pollIntake(input) {
     const { repository, tracked, since, until, continuation } = input;
     const path = this.project(repository) + '?scope=all&state=all&order_by=created_at&sort=asc&updated_after=' + encodeURIComponent(since)
       + (until ? '&updated_before=' + encodeURIComponent(until) : '');
     const resume = continuation && JSON.parse(continuation);
     let failure;
-    yield* this.eachPage(input.token, path, function* ({ rows, page }) {
+    await this.eachPage(input.token, path, async function ({ rows, page }) {
       let start = 0;
       if (resume && page === resume.page) {
         start = rows.findIndex(row => row.iid === resume.iid);
         if (start < 0) {
           // A moved/deleted MR shifted the page boundary. Replay the bounded
           // window and let Orbit deduplicate previously published events.
-          yield* this.pollIntake({ ...input, continuation: undefined });
+          await this.pollIntake({ ...input, continuation: undefined });
           return false;
         }
         if (!resume.discussion) start++;
@@ -94,10 +93,10 @@
         const checkpoint = next => failure ? undefined : JSON.stringify({ page, iid: number, discussion: next });
         const event = !discussion && this.event(input, ref, root);
         if (tracked.includes(url)) {
-          yield { publish: event ? [event] : [], checkpoint: checkpoint('') };
+          await this.publish({ publish: event ? [event] : [], checkpoint: checkpoint('') });
         } else {
-          if (event) yield { publish: [event] };
-          try { yield* this.discussions({ ...input, continuation: discussion }, ref, checkpoint); }
+          if (event) await this.publish({ publish: [event] });
+          try { await this.discussions({ ...input, continuation: discussion }, ref, checkpoint); }
           catch (error) { failure ??= error; }
         }
       }
@@ -105,26 +104,26 @@
     if (failure) throw failure;
     return [];
   },
-  *pollPull(input) {
+  async pollPull(input) {
     const { ref, trackState } = input;
     // Report a merge even if another page must be retried using the previous cursor.
-    try { yield* this.discussions(input, ref); }
+    try { await this.discussions(input, ref); }
     finally {
       if (trackState) {
-        const mr = yield* this.details(input);
+        const mr = await this.details(input);
         if (mr.state === 'closed' || mr.state === 'merged') {
           const at = mr.state === 'merged' ? mr.merged_at : mr.closed_at;
-          yield { publish: [{ number: ref.number, kind: 'close', nativeId: at, outcome: mr.state, actor: this.platform.id,
-            human: false, at, text: ref.url + ' ' + mr.state }] };
+          await this.publish({ publish: [{ number: ref.number, kind: 'close', nativeId: at, outcome: mr.state, actor: this.platform.id,
+            human: false, at, text: ref.url + ' ' + mr.state }] });
         }
       }
     }
     return [];
   },
-  *prepareReply({ token, ref, identity, marker, address }) {
+  async prepareReply({ token, ref, identity, marker, address }) {
     const path = this.path(ref);
     let found = false, sent = false;
-    yield* this.eachPage(token, path + '/discussions', function ({ rows }) {
+    await this.eachPage(token, path + '/discussions', function ({ rows }) {
       for (const row of rows) {
         if (address.discussion && address.discussion !== row.id) continue;
         found = true;
@@ -139,11 +138,10 @@
     if (address.discussion && !found) return 'gone';
     return { path: path + (address.discussion ? '/discussions/' + encodeURIComponent(address.discussion) : '') + '/notes' };
   },
-  *reply({ token, text, marker, plan }) {
-    yield* this.api(token, plan.path, { method: 'POST', body: { body: text + '\n\n' + marker } });
+  async reply({ token, text, marker, plan }) {
+    await this.api(token, plan.path, { method: 'POST', body: { body: text + '\n\n' + marker } });
     return true;
   },
-  noticeTarget({ thread, address }) { return JSON.stringify([thread, address.discussion]); },
   message(row) { return row; },
   messageId(trigger) { return trigger.meta.root ? 'mr:' + trigger.meta.issue : String(trigger.meta.message_id ?? trigger.id); },
   references(trigger) {
@@ -165,14 +163,14 @@
     const match = /^\/repos\/([\w./-]+)\/merge_requests\/([1-9]\d*)(?:\/notes\/([1-9]\d{0,5}))?$/.exec(resource.slice(this.platform.id.length));
     if (match) return { resource, repository: match[1], number: Number(match[2]) };
   },
-  *read(input) {
+  async read(input) {
     const { token, ref, resource } = input, page = /\/notes\/(\d+)$/.exec(resource)?.[1];
     if (!page) {
-      const mr = yield* this.details(input);
+      const mr = await this.details(input);
       return { status: 'ok', message: { id: 'mr:' + ref.number, from: mr.author?.username, at: mr.created_at,
         text: [mr.title, mr.description].join('\n'), url: ref.url, state: mr.state } };
     }
-    const rows = yield* this.api(token, this.path(ref) + '/notes?sort=asc&order_by=created_at&per_page=20&page=' + page);
+    const rows = await this.api(token, this.path(ref) + '/notes?sort=asc&order_by=created_at&per_page=20&page=' + page);
     return { status: 'ok', messages: rows.filter(note => !note.system).map(note => ({
       id: note.id, from: note.author?.username, at: note.created_at, text: note.body, bot: note.author?.bot === true,
       url: ref.url + '#note_' + note.id })),

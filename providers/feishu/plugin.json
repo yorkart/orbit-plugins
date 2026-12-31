@@ -1,0 +1,24 @@
+{
+  "api": 2,
+  "id": "builtin.feishu",
+  "type": "connector",
+  "source": "builtin",
+  "name": "Feishu",
+  "authentication": "app_secret",
+  "settings": "feishu",
+  "version": "2.0.0",
+  "capabilities": [
+    "message.send",
+    "message.listen",
+    "message.reply",
+    "message.react",
+    "message.history",
+    "message.context",
+    "message.attachment",
+    "chat.list",
+    "chat.members"
+  ],
+  "transport": {
+    "origin": "https://open.feishu.cn"
+  }
+}
