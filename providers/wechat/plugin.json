@@ -1,0 +1,16 @@
+{
+  "api": 2,
+  "id": "builtin.wechat",
+  "type": "connector",
+  "source": "builtin",
+  "name": "WeChat",
+  "authentication": "qr",
+  "settings": "wechat",
+  "version": "2.0.0",
+  "capabilities": [
+    "message.send"
+  ],
+  "transport": {
+    "origin": "https://ilinkai.weixin.qq.com"
+  }
+}

@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+const snapshots = JSON.parse(readFileSync(new URL('../dist/providers.json', import.meta.url)));
+function program(name, request) {
+  const snapshot = snapshots[name];
+  assert.equal(snapshot.api, 2);
+  assert.equal(snapshot.id, 'builtin.' + name);
+  const handlers = runInNewContext('(' + snapshot.handlers + ')', {}, { timeout: 1000 });
+  handlers.http = request;
+  handlers.nonce = async () => 'abcd';
+  handlers.tool = async ({args}) => {
+    const path = args[2] + (args.includes('--params') ? '?' + new URLSearchParams(JSON.parse(args[args.indexOf('--params') + 1])) : '');
+    return { ok: true, output: JSON.stringify({ ok: true, ...await request({ path }) }) };
+  };
+  return handlers;
+}
+
+test('Feishu history and live events normalize to the same message, isolating invalid rows', async () => {
+  const account = { app_id: 'app', bot_id: 'bot' };
+  const raw = { chat_id: 'room', message_id: 'one', create_time: '123', content: 'hello' };
+  const api = program('feishu', async ({ path }) => {
+    assert.equal(new URL(path, 'https://example.org').searchParams.get('page_token'), 'a+b');
+    return { data: { items: [
+      { ...raw, sender: { id: 'user', sender_type: 'user' } },
+      { ...raw, chat_id: 'outside' }, { deleted: true, message_id: 'removed' },
+    ] } };
+  });
+  const page = await api.history({ chat: 'room', direct: false, account, cursor: 'a+b', start: 0, end: 1000 });
+  const event = await api.event({ account, value: { ...raw, chat_type: 'group', sender_id: 'user', sender_type: 'user' } });
+  assert.deepEqual(page.items[0].event, event);
+  assert.match(page.items[1].error, /crossed/);
+  assert.equal(page.items[2].deleted, 'removed');
+});
+
+test('WeChat accepts scanner context only and returns invalidation before an explicit stale retry', async () => {
+  const operations = [];
+  const api = program('wechat', async operation => {
+    operations.push(structuredClone(operation));
+    if (operation.path?.endsWith('getupdates')) return { get_updates_buf: 'next', msgs: [
+      { from_user_id: 'user', message_type: 1, context_token: 'ok' },
+      { from_user_id: 'stranger', message_type: 1, context_token: 'wrong' },
+      { from_user_id: 'user', message_type: 1, context_token: 'group', group_id: 'team' },
+    ] };
+    return operations.length === 2 ? { errcode: -14 } : {};
+  });
+  const page = await api.receive({ user: 'user', cursor: '' });
+  assert.equal(page.cursor, 'next');
+  assert.equal(page.context, 'ok');
+  const message = { title: 'title', fields: [], body: 'body', body_label: 'label' };
+  const retry = await api.send({ user: 'user', deliveryId: 'receipt', message, context: page.context });
+  assert.equal(operations[1].body.msg.context_token, 'ok');
+  assert.equal(retry.retryWithoutContext, true);
+  assert.equal(operations.length, 2);
+  assert.equal(await api.send({ user: 'user', deliveryId: 'receipt', message, context: null }), true);
+  assert.match(operations[2].body.msg.item_list[0].text_item.text, /title.*body/su);
+  assert.equal(operations[2].body.msg.client_id, operations[1].body.msg.client_id);
+  assert.equal(operations[2].body.msg.context_token, undefined);
+});

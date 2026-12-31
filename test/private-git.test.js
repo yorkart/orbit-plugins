@@ -14,7 +14,7 @@ function privatePlatform(provider) {
   return vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
 }
 
-test('private GitLab package scopes nested MR intake and resource names to its own instance', () => {
+test('private GitLab package scopes nested MR intake and resource names to its own instance', async () => {
   const api = privatePlatform('gitlab');
   const repository = 'org/team/service', url = 'https://code.example.org/' + repository + '/-/merge_requests/5';
   const trigger = { source: 'corp-git', text: '!5', meta: { repository, issue: 5 }, threads: [{ id: url }] };
@@ -22,14 +22,18 @@ test('private GitLab package scopes nested MR intake and resource names to its o
   assert.equal(api.references({ ...trigger, source: 'gitlab' }).length, 0);
   assert.equal(api.context({ trigger, resource: 'root' }), 'corp-git/repos/org/team/service/merge_requests/5');
   const start = () => api.pollIntake({ token: 'fixture', repository, identity: { id: '41' }, bots: [], tracked: [url], since: '2026-01-01' });
-  const op = start();
-  assert.match(op.next().value.path, /projects\/org%2Fteam%2Fservice\/merge_requests/);
   const row = { iid: 5, id: 347, title: 'Review', author: { username: 'alex', id: 765 }, created_at: '2026-01-02' };
-  assert.equal(op.next({ data: [{ ...row, web_url: url }] }).value.publish[0].url, url);
-  assert.equal(op.next().done, true);
-  const other = start();
-  other.next();
-  assert.throws(() => other.next({ data: [{ ...row, web_url: url.replace('code.example.org', 'gitlab.com') }] }), /Invalid MR/);
+  const calls = [];
+  api.http = api.publish = async operation => {
+    calls.push(operation);
+    if (operation.path) return { data: [{ ...row, web_url: url }] };
+  };
+  await start();
+  assert.match(calls[0].path, /projects\/org%2Fteam%2Fservice\/merge_requests/);
+  assert.equal(calls[1].publish[0].url, url);
+  assert.equal(calls.length, 2);
+  api.http = api.publish = async () => ({ data: [{ ...row, web_url: url.replace('code.example.org', 'gitlab.com') }] });
+  await assert.rejects(start(), /Invalid MR/);
 });
 
 test('private GitHub links and inline replies use the configured web host', () => {

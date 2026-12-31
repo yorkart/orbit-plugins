@@ -1,8 +1,19 @@
 {
-  "id": "gitlab", "name": "GitLab", "version": "1.0.2",
+  "api": 2,
+  "id": "gitlab",
+  "name": "GitLab",
+  "version": "2.0.0",
   "origin": "https://gitlab.com",
   "git": {
-    "noun": "MR", "reviewPath": "-/merge_requests", "replies": true, "artifact": "merge_request",
-    "features": ["context", "preflight", "markdown-mentions"]
+    "noun": "MR",
+    "reviewPath": "-/merge_requests",
+    "replies": true,
+    "artifact": "merge_request",
+    "features": [
+      "context",
+      "preflight",
+      "markdown-mentions",
+      "separate-discussions"
+    ]
   }
 }
