@@ -19,17 +19,20 @@ function program(name, request) {
 }
 
 test('Feishu history and live events normalize to the same message, isolating invalid rows', async () => {
-  const account = { app_id: 'app', bot_id: 'bot' };
+  const account = { app_id: 'app', id: 'bot' };
   const raw = { chat_id: 'room', message_id: 'one', create_time: '123', content: 'hello' };
   const api = program('feishu', async ({ path }) => {
     assert.equal(new URL(path, 'https://example.org').searchParams.get('page_token'), 'a+b');
     return { data: { items: [
+      { ...raw, message_id: 'self', sender: { open_bot_id: 'bot' } },
+      { ...raw, message_id: 'self-app', sender: { id: 'app' } },
       { ...raw, sender: { id: 'user', sender_type: 'user' } },
       { ...raw, chat_id: 'outside' }, { deleted: true, message_id: 'removed' },
     ] } };
   });
   const page = await api.history({ chat: 'room', direct: false, account, cursor: 'a+b', start: 0, end: 1000 });
   const event = await api.event({ account, value: { ...raw, chat_type: 'group', sender_id: 'user', sender_type: 'user' } });
+  assert.equal(page.items.length, 3);
   assert.deepEqual(page.items[0].event, event);
   assert.match(page.items[1].error, /crossed/);
   assert.equal(page.items[2].deleted, 'removed');
@@ -88,4 +91,13 @@ test('Feishu maps context and attachment references before crossing the provider
   assert.deepEqual(JSON.parse(JSON.stringify(page.messages)), [
     {id:'om_a',chat_id:'oc_team',text:'img_file',images:['img_file'],from:'ou_a',at:new Date(123).toISOString()},
   ]);
+});
+
+test('WeChat restores only the existing scanner and account during QR verification', async () => {
+  const api = program('wechat', async () => ({status:'binded_redirect', ilink_bot_id:'bot', ilink_user_id:'u'}));
+  const poll = previous => api.poll({qrcode:'test', previous});
+  assert.ok((await poll()).problem);
+  assert.ok((await poll({account:'bot',user:'other'})).problem);
+  assert.ok((await poll({account:'other',user:'u'})).problem);
+  assert.equal((await poll({account:'bot',user:'u'})).restored,true);
 });

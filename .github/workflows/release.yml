@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: yorkart/orbit-sdk
-          ref: 394d6b5e31f735ba236287dc278edefa93c34bbc # Plugin API v2 IM contract
+          ref: b0a40a6eb0845a3ef4e113cbada693992cae20c4 # Plugin API v2 IM contract
           path: sdk-tools
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38

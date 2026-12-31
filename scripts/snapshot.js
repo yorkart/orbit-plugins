@@ -25,7 +25,7 @@ for (const name of ['feishu', 'wechat']) {
   const handlers = readFileSync('providers/' + name + '/backend.js', 'utf8');
   if (manifest.api !== 2 || manifest.id !== 'builtin.' + name || manifest.settings !== name) throw Error('Invalid provider');
   const api = new Script('(' + handlers + ')', { filename: name + '/backend.js' }).runInNewContext({}, { timeout: 1000 });
-  validateImProvider(manifest.capabilities, api);
+  validateImProvider(manifest.capabilities, api, manifest.authentication);
   providers[name] = { ...manifest, handlers };
 }
 writeFileSync('dist/providers.json', JSON.stringify(providers, null, 2) + '\n');

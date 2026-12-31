@@ -102,7 +102,7 @@
     function decodeMessage(value, account) {
         const event = object(value), id = field(event.message_id, 'message ID'), chat = field(event.chat_id, 'chat ID');
         const sender = field(event.sender_id, 'sender ID');
-        if (sender === account.bot_id || sender === account.app_id) return;
+        if (sender === account.id || sender === account.app_id) return;
         if (![
             'p2p',
             'group'
@@ -112,7 +112,7 @@
         ].includes(String(event.sender_type)) || typeof event.content !== 'string') throw new FeishuFormatError('Invalid Feishu event');
         const direct = event.chat_type === 'p2p';
         const mentions = Array.isArray(event.mentions) ? event.mentions.map(object) : [];
-        const mentioned = mentions.some((mention)=>mention.id === account.bot_id || mention.id === account.app_id);
+        const mentioned = mentions.some((mention)=>mention.id === account.id || mention.id === account.app_id);
         const thread = typeof event.thread_id === 'string' ? event.thread_id : '';
         const parent = String(event.parent_id || event.reply_to || '');
         const time = /^\d+$/u.test(String(event.create_time)) ? Number(event.create_time) : Date.parse(String(event.create_time));
@@ -371,7 +371,7 @@
             if (result.code !== 0) throw Error();
             return { id: field(result.bot.open_id, 'bot ID'), name: String(result.bot.app_name ?? '') };
         },
-        async identity({ app }) {
+        async identity({ config: { app_id: app } }) {
             const status = await this.command({ args: ['auth','status'] });
             let parsed;
             try { parsed = object(JSON.parse(status.slice(status.indexOf('{')))); }
@@ -432,16 +432,17 @@
                     if (!raw && typeof message.message_id === 'string') return {
                         deleted: message.message_id
                     };
-                    return {
-                        event: raw && decodeMessage(raw, account)
-                    };
+                    if (!raw) throw new Error('Missing deleted message ID');
+                    const event = decodeMessage(raw, account);
+                    // Self messages are ignored by both live and history consumers.
+                    return event ? { event } : undefined;
                 } catch (error) {
                     return {
                         resource: messageResource(message, chat),
                         error: error.message
                     };
                 }
-            });
+            }).filter(item => item !== undefined);
             return {
                 items,
                 more: data.has_more === true,

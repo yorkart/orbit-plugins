@@ -41,7 +41,7 @@
       const data = await this.request({ path: '/ilink/bot/get_bot_qrcode?bot_type=3', body: { local_token_list: previous ? [previous] : [] } });
       return { qrcode: data.qrcode, qrcode_img_content: data.qrcode_img_content };
     },
-    async poll({ qrcode, code }) {
+    async poll({ qrcode, code, previous }) {
       const path = '/ilink/bot/get_qrcode_status?qrcode=' + encodeURIComponent(qrcode) +
         (code === undefined ? '' : '&verify_code=' + encodeURIComponent(code));
       const data = await this.request({ path });
@@ -64,8 +64,13 @@
         if (typeof data.redirect_host !== 'string') return { problem: 'im.wechat_did_not_return_a_redirect_url' };
         return { ...view, redirect: 'https://' + data.redirect_host };
       }
-      if (status === 'binded_redirect') return { ...view, status: 'confirmed', restored: true,
-        account: data.ilink_bot_id, user: data.ilink_user_id };
+      if (status === 'binded_redirect') {
+        if (!previous) return { problem: 'im.wechat_reports_an_existing_binding_but_no_matching_local' };
+        if ((data.ilink_bot_id !== undefined && data.ilink_bot_id !== previous.account) ||
+            (data.ilink_user_id !== undefined && data.ilink_user_id !== previous.user))
+          return { problem: 'im.the_binding_reported_by_wechat_does_not_match_the' };
+        return { ...view, status: 'confirmed', restored: true };
+      }
       if (status !== 'confirmed') return view;
       if (![data.ilink_bot_id, data.ilink_user_id, data.bot_token].every(value => typeof value === 'string' && value))
         return { problem: 'im.wechat_returned_incomplete_binding_information' };

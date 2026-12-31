@@ -18,7 +18,10 @@ For message delivery, create or reuse connections in **Settings → Notification
 ## IM operations
 
 The provider manifests declare the public operations that Orbit can call.
-The snapshot build validates every declared handler against the SDK map.
+The snapshot build validates every declared operation and authentication
+handler against the SDK map. The Feishu profile uses `app_secret` and the
+WeChat profile uses `qr`. The latter checks that a restored scan matches
+the existing account and user before returning a restoration result.
 
 | Program | Notifications | Subscriptions | Other operations |
 | --- | --- | --- | --- |
@@ -28,7 +31,9 @@ The snapshot build validates every declared handler against the SDK map.
 
 The Feishu program converts live events and history into the same `ImMessage`
 and normalizes context rows, image references and delivery receipts before
-they cross the worker boundary. A failed reaction cannot substitute for a
+they cross the worker boundary. It omits the bot's own messages from
+history while retaining explicit deletions and per-item failures. Replies,
+reactions and downloads receive the original chat ID. A failed reaction cannot substitute for a
 text reply. WeChat's `receive` handles session refresh and never publishes
 assistant events.
 
