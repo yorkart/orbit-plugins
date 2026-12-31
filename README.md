@@ -86,9 +86,14 @@ with the index for offline import. For a versioned build set `ORBIT_RELEASE` and
 
 The build workflow packs the SDK from a pinned commit of `yorkart/orbit-sdk`.
 Update the pin and the Server snapshots together when changing the contract.
-Pull requests build and test with read permissions.
-A successful push to main or manual run on main publishes the complete build as one
-GitHub Release. Each index points to that tag's packages. The stable index URL is
+Pull requests and pushes to `main` validate, test and upload the `orbit-plugins`
+workflow artifact with read-only permissions. They leave the official registry unchanged.
+Manual runs also build only by default.
+
+Once the Server supports the v2 registry, open **Actions → Plugin release → Run workflow**,
+select `main` and enable `publish_latest`. The publish job checks the build's checksums
+and skips publication if `main` has advanced. It creates one GitHub Release and updates
+`latest`. Each index points to that tag's packages. The stable index URL is
 `https://github.com/yorkart/orbit-plugins/releases/latest/download/registry.json`.
 
 ## Private Git platforms

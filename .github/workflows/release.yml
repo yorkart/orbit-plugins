@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_latest:
+        description: Publish the v2 registry and replace the official latest release
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -27,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: yorkart/orbit-sdk
-          ref: b0a40a6eb0845a3ef4e113cbada693992cae20c4 # Plugin API v2 IM contract
+          ref: 70e51588eb658b7b85852885fbc2694f9d3d43cd # Plugin API v2 (orbit-sdk#2)
           path: sdk-tools
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -51,7 +56,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.publish_latest
     needs: build
     runs-on: ubuntu-latest
     permissions:
