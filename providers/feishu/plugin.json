@@ -10,7 +10,13 @@
   "capabilities": [
     "message.send",
     "message.listen",
-    "message.reply"
+    "message.reply",
+    "message.react",
+    "message.history",
+    "message.context",
+    "message.attachment",
+    "chat.list",
+    "chat.members"
   ],
   "transport": {
     "origin": "https://open.feishu.cn"

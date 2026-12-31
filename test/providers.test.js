@@ -59,3 +59,33 @@ test('WeChat accepts scanner context only and returns invalidation before an exp
   assert.equal(operations[2].body.msg.client_id, operations[1].body.msg.client_id);
   assert.equal(operations[2].body.msg.context_token, undefined);
 });
+
+test('managed manifests expose only supported IM operations', async () => {
+  const { validateImProvider } = await import('@yorkart/orbit-sdk');
+  for (const [id, item] of Object.entries(snapshots)) validateImProvider(item.capabilities, program(id));
+  assert.deepEqual(snapshots.wechat.capabilities, ['message.send','auth.qr','session.refresh']);
+  assert.deepEqual(snapshots.feishu.capabilities, ['message.send','message.listen','message.reply','message.react',
+    'message.history','message.context','message.attachment','chat.list','chat.members']);
+  const paths = [];
+  const api = program('feishu', async ({path}) => {
+    paths.push(path);
+    return {data:{ chat_id:'room', thread_id:'topic', secret:'private' }};
+  });
+  const reply = await api.reply({target:'m',text:'hello',uuid:'test'});
+  assert.equal(reply.status,'sent');
+  assert.equal(reply.data.thread_id,'topic');
+  assert.equal(reply.data.secret,undefined);
+  assert.equal((await api.react({target:'m'})).status,'sent');
+  assert.deepEqual(paths,['/open-apis/im/v1/messages/m/reply','/open-apis/im/v1/messages/m/reactions']);
+});
+
+test('Feishu maps context and attachment references before crossing the provider boundary', async () => {
+  const api = program('feishu', async () => ({ data: { items: [{
+    message_id:'om_a', chat_id:'oc_team', body:{content:'{"text":"img_file"}'}, sender:{id:'ou_a',sender_type:'user'},
+    create_time:'123', private_field:'hidden',
+  }] } }));
+  const page = await api.context({meta:{chat_id:'oc_team',message_id:'om_a'},part:'message'});
+  assert.deepEqual(JSON.parse(JSON.stringify(page.messages)), [
+    {id:'om_a',chat_id:'oc_team',text:'img_file',images:['img_file'],from:'ou_a',at:new Date(123).toISOString()},
+  ]);
+});

@@ -15,6 +15,23 @@ Restart Server after changing installed Git plugins. Create global accounts in *
 
 For message delivery, create or reuse connections in **Settings → Notifications** and select them for task completion or automation failure notifications.
 
+## IM operations
+
+The provider manifests declare the public operations that Orbit can call.
+The snapshot build validates every declared handler against the SDK map.
+
+| Program | Notifications | Subscriptions | Other operations |
+| --- | --- | --- | --- |
+| Feishu application | Yes | Yes | Replies, reactions, history, context, image downloads, chats and members |
+| Personal WeChat | Yes | No | QR pairing and refresh of the scanner's private delivery context |
+| Feishu Bot and WeCom Bot packages | Yes | No | Webhook delivery |
+
+The Feishu program converts live events and history into the same `ImMessage`
+and normalizes context rows, image references and delivery receipts before
+they cross the worker boundary. A failed reaction cannot substitute for a
+text reply. WeChat's `receive` handles session refresh and never publishes
+assistant events.
+
 ## Build
 
 Use Node 24. Install the SDK archive built with `npm pack` in the SDK repository.
@@ -32,7 +49,7 @@ enabling production subscriptions. After a successful build, copy both
 `server/backend/src/modules/plugins/` directory. The snapshot script verifies
 Git archive checksums and builds the pinned provider table from this checkout.
 Review the generated programs and the SDK runner together. Copy `runner.mjs`,
-`engine.mjs`, `command.mjs` and `storage.mjs` from the matching SDK release
+`engine.mjs`, `command.mjs`, `storage.mjs` and `im.json` from the matching SDK release
 into the same server directory. A registry entry cannot replace a pinned program.
 
 The server invokes each handler with JSON. The local SDK provides `this.http`,
@@ -62,8 +79,9 @@ Local builds use relative URLs. Serve the files side by side or select the desir
 with the index for offline import. For a versioned build set `ORBIT_RELEASE` and
 `ORBIT_BASE_URL` before running build and test.
 
-The GitHub Actions workflow requires the `v2.0.0` tag in `yorkart/orbit-sdk`.
-It packs the SDK from that tag. Pull requests build and test with read permissions.
+The build workflow packs the SDK from a pinned commit of `yorkart/orbit-sdk`.
+Update the pin and the Server snapshots together when changing the contract.
+Pull requests build and test with read permissions.
 A successful push to main or manual run on main publishes the complete build as one
 GitHub Release. Each index points to that tag's packages. The stable index URL is
 `https://github.com/yorkart/orbit-plugins/releases/latest/download/registry.json`.

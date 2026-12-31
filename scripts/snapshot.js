@@ -1,7 +1,7 @@
 import { Script } from 'node:vm';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { decodeBundle, filename } from '@yorkart/orbit-sdk';
+import { decodeBundle, filename, validateImProvider } from '@yorkart/orbit-sdk';
 
 const read = name => readFileSync(new URL('../dist/' + name, import.meta.url));
 const catalog = JSON.parse(read('registry.json'));
@@ -24,7 +24,8 @@ for (const name of ['feishu', 'wechat']) {
   const manifest = JSON.parse(readFileSync('providers/' + name + '/plugin.json'));
   const handlers = readFileSync('providers/' + name + '/backend.js', 'utf8');
   if (manifest.api !== 2 || manifest.id !== 'builtin.' + name || manifest.settings !== name) throw Error('Invalid provider');
-  new Script('(' + handlers + ')', { filename: name + '/backend.js' });
+  const api = new Script('(' + handlers + ')', { filename: name + '/backend.js' }).runInNewContext({}, { timeout: 1000 });
+  validateImProvider(manifest.capabilities, api);
   providers[name] = { ...manifest, handlers };
 }
 writeFileSync('dist/providers.json', JSON.stringify(providers, null, 2) + '\n');

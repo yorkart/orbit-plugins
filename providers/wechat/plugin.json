@@ -8,7 +8,9 @@
   "settings": "wechat",
   "version": "2.0.0",
   "capabilities": [
-    "message.send"
+    "message.send",
+    "auth.qr",
+    "session.refresh"
   ],
   "transport": {
     "origin": "https://ilinkai.weixin.qq.com"

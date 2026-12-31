@@ -82,6 +82,23 @@
             event.message_id
         ].filter((id)=>typeof id === 'string' && !!id).map((id)=>id.slice(0, 512)).join('/');
     }
+    function images(text) {
+        const keys = [...new Set(text.match(/\bimg_[a-zA-Z0-9_-]+\b/gu) ?? [])];
+        return keys.length ? { images: keys } : {};
+    }
+    function contextMessage(row) {
+        const sender = row.sender ?? {};
+        let text = String(row.text ?? row.body?.content ?? '');
+        try {
+            const content = object(JSON.parse(text));
+            text = typeof content.text === 'string' ? content.text : JSON.stringify(content);
+        } catch { /* Plain text or a system message. */ }
+        const timestamp = String(row.create_time ?? '');
+        return { id: row.message_id, chat_id: row.chat_id, from: String(sender.open_bot_id ?? sender.id ?? ''),
+            at: /^\d+$/u.test(timestamp) ? new Date(Number(timestamp)).toISOString() : timestamp,
+            text, ...images(text), ...(sender.sender_type && sender.sender_type !== 'user' && {bot:true}),
+            ...(row.deleted && {deleted:true}) };
+    }
     function decodeMessage(value, account) {
         const event = object(value), id = field(event.message_id, 'message ID'), chat = field(event.chat_id, 'chat ID');
         const sender = field(event.sender_id, 'sender ID');
@@ -111,6 +128,7 @@
             parent,
             time,
             text,
+            ...images(text),
             root: typeof event.root_id === 'string' ? event.root_id : '',
             human: event.sender_type === 'user'
         };
@@ -463,26 +481,32 @@
             }
             return true;
         },
-        async reply ({ target, text, uuid }) {
-            const path = '/open-apis/im/v1/messages/' + encodeURIComponent(target);
-            return text === undefined ? this.api({
-                path: path + '/reactions',
-                body: {
-                    reaction_type: {
-                        emoji_type: 'Get'
-                    }
-                }
-            }) : this.api({
-                path: path + '/reply',
-                body: {
-                    msg_type: 'text',
-                    content: JSON.stringify({
-                        text
-                    }),
-                    reply_in_thread: true,
-                    uuid
-                }
+        async reply({ target, text, uuid }) {
+            if (typeof text !== 'string') throw Error('Missing reply text');
+            return this.deliver(target, 'reply', {
+                msg_type: 'text', content: JSON.stringify({ text }), reply_in_thread: true, uuid
             });
+        },
+        async react({ target }) {
+            return this.deliver(target, 'reactions', { reaction_type: { emoji_type: 'Get' } });
+        },
+        async deliver(target, action, body) {
+            const path = '/open-apis/im/v1/messages/' + encodeURIComponent(target) + '/' + action;
+            try {
+                const { data } = await this.api({path, body});
+                const { chat_id, thread_id, root_id } = data;
+                return { status: 'sent', data: { chat_id, thread_id, root_id } };
+            } catch (error) {
+                if (!(error instanceof CliError)) throw error;
+                const { code, gone, category } = error.fault;
+                if (gone) return { status: 'gone' };
+                if (action === 'reactions') {
+                    if ([230110,231003,231004,231005,232009].includes(code)) return { status: 'gone' };
+                    if (category === 'authorization' || code === 'feishu_permission_denied' ||
+                        [231002,231008,231017,231018,231019,231020,231021,231022].includes(code)) return { status: 'ignored' };
+                }
+                throw error;
+            }
         },
         async chats({ continuation }) {
             return this.page({ continuation });
@@ -531,7 +555,7 @@
                     sort_type: part === 'thread' ? 'ByCreateTimeAsc' : 'ByCreateTimeDesc'
                 };
                 if (part === 'around') query.end_time = String(Math.floor(Date.parse(at) / 1000) + 1);
-                if (cursor) query.page_token = decodeURIComponent(cursor);
+                if (cursor) query.page_token = cursor;
                 const result = object(await request(`/open-apis/im/v1/messages?${queryString(query)}`));
                 if (result.code !== 0) return {
                     status: 'unavailable',
@@ -541,7 +565,7 @@
                 const items = Array.isArray(data.items) ? data.items.map(object) : [];
                 return {
                     status: 'ok',
-                    messages: items,
+                    messages: items.map(contextMessage),
                     next: data.has_more && data.page_token ? String(data.page_token) : null
                 };
             }
@@ -558,7 +582,7 @@
             const items = Array.isArray(data.items) ? data.items.map(object) : [];
             return {
                 status: 'ok',
-                messages: items,
+                messages: items.map(contextMessage),
                 next: null
             };
         }
