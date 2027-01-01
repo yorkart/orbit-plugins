@@ -23,15 +23,20 @@ function program(name, request) {
   handlers.secrets = files();
   handlers.http = request;
   handlers.nonce = async () => 'abcd';
-  handlers.tool = async ({args}) => {
-    const path = args[2] + (args.includes('--params') ? '?' + new URLSearchParams(JSON.parse(args[args.indexOf('--params') + 1])) : '');
-    return { ok: true, output: JSON.stringify({ ok: true, ...await request({ path }) }) };
-  };
+  if (name === 'feishu') {
+    handlers.cache = files();
+    handlers.http = async r => ({ status: 200, data: r.path.includes('/tenant_access_token/')
+      ? { code: 0, expire: 7200, tenant_access_token: 'temporary' } : { code: 0, ...await request(r) } });
+    for (const [key, fn] of Object.entries(handlers)) {
+      if (typeof fn !== 'function' || ['http','nonce'].includes(key)) continue;
+      handlers[key] = input => fn.call(handlers, { config: { app_id: 'app' }, secret: 'test', ...input });
+    }
+  }
   return handlers;
 }
 
 test('Feishu history and live events normalize to the same message, isolating invalid rows', async () => {
-  const account = { app_id: 'app', id: 'bot' };
+  const account = { id: JSON.stringify(['app','bot']) };
   const raw = { chat_id: 'room', message_id: 'one', create_time: '123', content: 'hello' };
   const api = program('feishu', async ({ path }) => {
     assert.equal(new URL(path, 'https://example.org').searchParams.get('page_token'), 'a+b');
@@ -130,33 +135,6 @@ test('authentication keeps scanner state private, supports a challenge and rejec
   assert.ok(!JSON.stringify(verified.account).includes('private'));
 });
 
-test('Feishu verifies the remote bot against a bot-only CLI profile and passes the secret on stdin', async () => {
-  let bot = 'verified';
-  const api = program('feishu', async ({ body, headers }) => {
-    if (body) {
-      assert.equal(body.app_secret, 'PRIVATE');
-      return {code:0,tenant_access_token:'temporary'};
-    }
-    assert.equal(headers.authorization,'Bearer temporary');
-    return {code:0,bot:{open_id:'verified'}};
-  });
-  api.tool = async ({args,input}) => {
-    assert.ok(!args.join(' ').includes('PRIVATE'));
-    if (args[1] === 'init') assert.equal(input,'PRIVATE\n');
-    const output = args[0] === 'auth' ? JSON.stringify({appId:'app',identities:{bot:{status:'ready'}}})
-      : args[0] === 'api' ? JSON.stringify({ok:true,data:{open_id:bot,app_name:'Orbit'}}) : 'strict-mode: bot';
-    return {ok:true,output};
-  };
-  const input = {config:{app_id:'app'},secret:'PRIVATE'};
-  const result = await api.authenticate(input);
-  assert.equal(result.state,'verified');
-  assert.equal(result.account.id,JSON.stringify(['app','verified']));
-  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|temporary/u);
-  bot = 'other';
-  assert.equal((await api.authenticate(input)).fault.code,'configuration');
-  assert.equal((await api.authenticate({config:{},secret:'PRIVATE'})).fault.code,'configuration');
-});
-
 test('a late stale send cannot invalidate a newer private context', async () => {
   let count = 0;
   const api = program('wechat', async ({body}) => {
@@ -174,21 +152,4 @@ test('a late stale send cannot invalidate a newer private context', async () => 
   assert.equal(await api.send({secret,deliveryId:'fixed',message}),true);
   assert.equal(count,2);
   assert.equal(await api.secrets.get('context'),'new');
-});
-
-test('only the Feishu application ships an exact CLI install recipe for every supported target', () => {
-  assert.deepEqual(Object.keys(packages).sort(), ['feishu', 'wechat']);
-  assert.equal(packages.wechat.resources.tool, undefined);
-  const { binary, env, targets, version } = packages.feishu.resources.tool;
-  assert.equal(binary, 'lark-cli');
-  assert.equal(env.LARKSUITE_CLI_CONFIG_DIR, '$profile');
-  assert.equal(env.LARKSUITE_CLI_DATA_DIR, '$data');
-  assert.deepEqual(Object.keys(targets).sort(), ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-riscv64', 'linux-x64', 'win32-arm64', 'win32-x64']);
-  for (const [target, asset] of Object.entries(targets)) {
-    const suffix = target.replace('win32-', 'windows-').replace('-x64', '-amd64');
-    assert.equal(asset.url, 'https://github.com/larksuite/cli/releases/download/v' + version +
-      '/lark-cli-' + version + '-' + suffix + '.' + asset.format);
-    assert.match(asset.binarySha256, /^[0-9a-f]{64}$/);
-    assert.match(asset.sha256, /^[0-9a-f]{64}$/);
-  }
 });

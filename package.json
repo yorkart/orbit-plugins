@@ -6,5 +6,11 @@
     "validate": "orbit-plugin validate plugins",
     "build": "node scripts/release.js",
     "test": "node --test test/*.test.js"
+  },
+  "devDependencies": {
+    "@larksuiteoapi/node-sdk": "1.79.0",
+    "buffer": "6.0.3",
+    "protobufjs": "7.6.6",
+    "querystring-es3": "0.2.1"
   }
 }

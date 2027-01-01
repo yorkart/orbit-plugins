@@ -1,0 +1,17 @@
+{
+  "entry": "backend.js",
+  "alias": {
+    "ws": "socket.js",
+    "querystring": "query.js",
+    "axios": "disabled.js",
+    "crypto": "disabled.js",
+    "fs": "disabled.js",
+    "path": "disabled.js",
+    "http": "disabled.js",
+    "https": "disabled.js",
+    "zlib": "disabled.js",
+    "net": "disabled.js",
+    "dns": "disabled.js"
+  },
+  "inject": ["environment.js"]
+}

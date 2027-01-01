@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: yorkart/orbit-sdk
-          ref: 25889ee4b07a921146c665b3db682381faa5607a # Catalog artwork and localized descriptions
+          ref: ae45cda0940e33df0efa6da73a7f187631992653 # Bundle dependencies and isolate socket transports
           path: sdk-tools
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -40,6 +40,7 @@ jobs:
           node-version: 24.22.2
       - name: Install the SDK archive
         run: |
+          npm ci --ignore-scripts --no-audit --no-fund
           npm --prefix sdk-tools ci --ignore-scripts --no-audit --no-fund
           (cd sdk-tools && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP")
           npm install --ignore-scripts --no-save --no-audit --no-fund "$RUNNER_TEMP/yorkart-orbit-sdk-2.0.0.tgz"

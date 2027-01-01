@@ -20,8 +20,7 @@ For message delivery, create or reuse connections in **Settings → Notification
 
 The package tests validate every declared operation and authentication
 handler against the SDK map. Both programs implement the SDK's authentication contract.
-Feishu verifies the application, sets up its private tool profile and checks
-the bot identity. WeChat verifies the account and scanner during restoration.
+Feishu verifies the application secret and checks the bot identity. WeChat verifies the account and scanner during restoration.
 An opaque continuation carries pending scan state. Only the prompt reaches
 the plugin settings frame. All IM packages use the same settings bridge.
 
@@ -54,7 +53,7 @@ and cursors in `this.storage`. Only `message.listen` produces subscription event
 Check a notification with `orbit.testDelivery()` and record a user response
 using `orbit.receipt(testId, received)`.
 
-## Official IM packages and CLI upgrades
+## Official IM packages and SDK upgrades
 
 Install `orbit-feishu` or `orbit-wechat` from the official HTTPS source.
 Review the package digest and requested resources. Private registries and local
@@ -62,15 +61,27 @@ archives cannot request these privileges. Previous built-in IM bindings are
 discarded. Create new connections and explicitly select each destination
 and subscription. Webhook packages remain separate choices.
 
-The Feishu plugin owns the installation recipe in `plugins/orbit-feishu/plugin.json`.
-To upgrade, obtain the reviewed upstream `checksums.txt` and matching seven
-release archives in one directory. Run `python3 scripts/pin-cli.py VERSION DIR`,
-review the URLs, archive hashes and executable hashes, bump the plugin version
-and publish the registry. The script reads archives locally without executing them.
-Normal plugin builds and installs require no Python or npm install scripts.
-The SDK installs the appropriate binary at package activation. Connections
-share this immutable version and use separate UUID-scoped profiles. An upgrade
-requires fresh approval and a successful integrity check before switching.
+Feishu 4 bundles `@larksuiteoapi/node-sdk` at build time. The custom app
+uses App ID and App Secret for bot authentication. Personal logins, platform
+executables and macOS Keychain access are unnecessary. Enable long connections
+and subscribe to `im.message.receive_v1`, publish the app and grant the
+required chat, message and member scopes.
+
+`Client` uses the worker's HTTPS transport on `open.feishu.cn`. The SDK
+cache adapter stores expiring tenant tokens in memory per connection and
+credential. Identity checks always use fresh credentials. `WSClient` and
+`EventDispatcher` use a binary socket shim restricted to approved Feishu
+subdomains. The SDK handles framing, heartbeats and protocol acknowledgements.
+Connector owns reconnects. The plugin awaits the worker's journaled emit before
+acknowledging a live message. Each subscriber maintains its own progress.
+
+Upgrade Server to the bundled runtime first. Review `wss://*.feishu.cn` on
+the new archive. Upgrading the independently installed Feishu 3 plugin
+preserves verified connections, settings and subscriptions. Re-enter missing
+or invalid credentials for the same bot. Update the pinned SDK dependency,
+lockfile, third-party notices and plugin version together. Run the packaged
+transport tests on every SDK update.
+
 The WeChat package only requests HTTPS subdomains and additional headers.
 
 ## Build
@@ -78,6 +89,7 @@ The WeChat package only requests HTTPS subdomains and additional headers.
 Use Node 24. Install the SDK archive built with `npm pack` in the SDK repository.
 
 ```sh
+npm ci --ignore-scripts --no-audit --no-fund
 npm install --no-save --ignore-scripts /path/to/yorkart-orbit-sdk-2.0.0.tgz
 npm run validate
 npm run build
@@ -86,7 +98,7 @@ npm test
 
 Tests use local fixtures. Verify live permissions, rate limits and delivery before
 enabling production subscriptions. Every platform ships as its own archive.
-A release contains the catalog, archives, artwork notices and checksums. No files need
+A release contains the catalog, archives, third-party notices and checksums. No files need
 to be copied into Server. For a change, increment the affected package version.
 Keep its capabilities, origin, Git review URL and authentication contract compatible.
 Use a new ID for a breaking change.
@@ -98,7 +110,7 @@ and a terminal result or error. It never requests an operation from the server.
 - GitHub and GitLab implement `GitHandlers`. Use `this.publish` to send a batch
   with an optional opaque checkpoint. The server validates scope and commits
   progress per consumer. Retried batches can contain known native IDs.
-- The Feishu worker owns authentication, CLI arguments, response decoding,
+- The Feishu worker owns authentication, token renewal, response decoding,
   paged discovery, history, live events, attachments, cards and replies. It
   emits readiness and normalized IM messages through `this.emit`.
 - The WeChat worker handles QR login, authenticated requests, direct scanner
