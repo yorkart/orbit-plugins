@@ -76,6 +76,10 @@ rejected token and retries a read once, including an attachment GET with
 a JSON error. It never automatically repeats a send, reply or reaction.
 
 Feishu uses the SDK message validator for both live and historical events.
+The 1 MiB limit applies to the encoded event, including the envelope. Oversized
+events fail delivery or the history page before acknowledgment. Both IM plugins
+throw SDK ImFailure errors with public guidance, a category, retry policy and
+an optional numeric API code. Never include upstream bodies or credentials.
 Text remains intact when an apparent image reference exceeds the ID or
 attachment count limit. Only standard IM operations are exposed. The
 plugin awaits the worker's journaled emit before acknowledging a live

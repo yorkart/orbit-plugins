@@ -114,9 +114,9 @@ test('Feishu maps context and attachment references before crossing the provider
 test('WeChat restores only the existing scanner and account during QR verification', async () => {
   const api = await program('wechat', async () => ({status:'binded_redirect', ilink_bot_id:'bot', ilink_user_id:'u'}));
   const poll = previous => api.poll({qrcode:'test', previous});
-  assert.ok((await poll()).problem);
-  assert.ok((await poll({account:'bot',user:'other'})).problem);
-  assert.ok((await poll({account:'other',user:'u'})).problem);
+  await assert.rejects(poll(), e => e.info.kind === 'im' && e.info.category === 'invalid');
+  await assert.rejects(poll({account:'bot',user:'other'}), e => e.info.kind === 'im' && e.info.category === 'invalid');
+  await assert.rejects(poll({account:'other',user:'u'}), e => e.info.kind === 'im' && e.info.category === 'invalid');
   assert.equal((await poll({account:'bot',user:'u'})).restored,true);
 });
 

@@ -1,5 +1,5 @@
 import { connector } from '../../shared/connector.js';
-import { isImMessage, maxImIdLength, maxImImages } from '@yorkart/orbit-sdk/im-events';
+import { ImFailure, assertImEventSize, isImMessage, maxImIdLength, maxImImages } from '@yorkart/orbit-sdk/im-events';
 import { client, listen, RetryRead } from './client.js';
 
 const methods = (() => {
@@ -32,8 +32,8 @@ const methods = (() => {
     function apiFailure(method, path, result) {
         const code = Number.isSafeInteger(result?.code) ? result.code : undefined;
         if (path.includes('/tenant_access_token/'))
-            throw new FeishuError({ code: 'configuration', message: 'Could not verify the Feishu App ID and App Secret.' });
-        if (code === undefined) throw new FeishuError({ code: 'feishu_invalid_response', message: 'Invalid Feishu API response' });
+            throw new ImFailure('configuration', 'Could not verify the Feishu App ID and App Secret.');
+        if (code === undefined) throw new ImFailure('invalid', 'Invalid Feishu API response');
         const authorization = [230027, 99991672].includes(code);
         const violations = result?.error?.permission_violations;
         const scopes = Array.isArray(violations)
@@ -42,7 +42,9 @@ const methods = (() => {
         const message = 'Feishu ' + method + ' ' + path + ' failed' + (code ? ' (API ' + code + ')' : '') + '. ' + guidance
             + (scopes.length ? ' Permission scopes reported by Feishu: ' + scopes.join(', ') + '.' : '');
         const gone = code === 230011 || !authorization && Math.floor(code / 100) === 2300 && /withdrawn|not found/iu.test(String(result?.msg ?? ''));
-        throw new FeishuError({ code, message, gone, category: authorization ? 'authorization' : 'api' });
+        const category = gone ? 'gone' : authorization ? 'authorization' :
+            [99991661,99991663,99991668].includes(code) ? 'credentials' : 'api';
+        throw new ImFailure(category, message, { code, retryable: category === 'api' });
     }
 
     function object(value) {
@@ -142,6 +144,7 @@ const methods = (() => {
             root: typeof event.root_id === 'string' ? event.root_id : '',
             human: event.sender_type === 'user'
         };
+        assertImEventSize({ type: 'message', message: result });
         if (!isImMessage(result)) throw new FeishuFormatError('Invalid Feishu message');
         return result;
     }
@@ -334,13 +337,10 @@ const methods = (() => {
             return part;
         });
     }
-    class FeishuError {
-        constructor(fault) { this.fault = fault; }
-    }
     const api = {
         async authenticate({ config, secret }) {
             if (typeof config.app_id !== 'string' || !/^[a-zA-Z0-9_]{1,128}$/u.test(config.app_id) || typeof secret !== 'string' || !/^\S{1,512}$/u.test(secret))
-                throw new FeishuError({ message: 'Enter the App ID and App Secret.', code: 'configuration' });
+                throw new ImFailure('configuration', 'Enter the App ID and App Secret.');
             return { state: 'verified', account: await this.identity({ config }) };
         },
         async identity({ config: { app_id: app } }) {
@@ -364,7 +364,8 @@ const methods = (() => {
                         id: sender.sender_id?.open_id ?? sender.sender_id?.app_id } },
                         { chat: message.chat_id, direct: message.chat_type === 'p2p' });
                     decoded = decodeMessage(value, input.account);
-                } catch {
+                } catch (error) {
+                    if (error instanceof RangeError) throw error;
                     await this.emit({ type: 'invalid', reason: 'Invalid Feishu event', resource: messageResource(message),
                         chat: typeof message?.chat_id === 'string' ? message.chat_id : '', direct: message?.chat_type === 'p2p' });
                     return;
@@ -385,9 +386,7 @@ const methods = (() => {
             }
             if (cursor) query.page_token = cursor;
             const { data } = await this.client.im.message.list({ params: query });
-            if (!Array.isArray(data.items)) return {
-                problem: 'Invalid Feishu history response'
-            };
+            if (!Array.isArray(data.items)) throw new ImFailure('invalid', 'Invalid Feishu history response');
             const items = data.items.map((message)=>{
                 try {
                     const raw = eventFor(object(message), {
@@ -403,6 +402,7 @@ const methods = (() => {
                     // Self messages are ignored by both live and history consumers.
                     return event ? { event } : undefined;
                 } catch (error) {
+                    if (error instanceof RangeError) throw error;
                     return {
                         resource: messageResource(message, chat),
                         error: error.message
@@ -420,19 +420,15 @@ const methods = (() => {
                 path: { app_id: 'me' }, params: { lang: 'zh_cn', user_id_type: 'open_id' },
             });
             const { owner } = response.data.app;
-            if (owner.type !== 2) return {
-                problem: "The Feishu app owner is not an internal member. Configure an enterprise custom app bot."
-            };
-            if (typeof owner.owner_id !== 'string' || !/^ou_.+/.test(owner.owner_id)) return {
-                problem: "Feishu did not return a valid owner Open ID"
-            };
+            if (owner.type !== 2) throw new ImFailure('invalid', "The Feishu app owner is not an internal member. Configure an enterprise custom app bot.");
+            if (typeof owner.owner_id !== 'string' || !/^ou_.+/.test(owner.owner_id)) throw new ImFailure('invalid', "Feishu did not return a valid owner Open ID");
             let cards;
             try { cards = feishuCards(message, owner.owner_id, deliveryId); }
-            catch (error) { return { problem: error.message }; }
+            catch (error) { throw new ImFailure('invalid', error.message); }
             for (const [index, body] of cards.entries()){
                 if (index) await this.delay(250);
                 try { await this.client.im.message.create({ params: { receive_id_type: 'open_id' }, data: body }); }
-                catch { return { problem: 'Failed to send Feishu card (' + (index + 1) + '/' + cards.length + ')' }; }
+                catch (error) { if (error instanceof ImFailure) throw error; throw new ImFailure('invalid', 'Failed to send Feishu card (' + (index + 1) + '/' + cards.length + ')'); }
             }
             return true;
         },
@@ -453,12 +449,12 @@ const methods = (() => {
                 const { chat_id, thread_id, root_id } = data;
                 return { status: 'sent', data: { chat_id, thread_id, root_id } };
             } catch (error) {
-                if (!(error instanceof FeishuError)) throw error;
-                const { code, gone, category } = error.fault;
-                if (gone) return { status: 'gone' };
+                if (!(error instanceof ImFailure)) throw error;
+                const { code, category } = error.info;
+                if (category === 'gone') return { status: 'gone' };
                 if (action === 'reactions') {
                     if ([230110,231003,231004,231005,232009].includes(code)) return { status: 'gone' };
-                    if (category === 'authorization' || code === 'feishu_permission_denied' ||
+                    if (category === 'authorization' ||
                         [231002,231008,231017,231018,231019,231020,231021,231022].includes(code)) return { status: 'ignored' };
                 }
                 throw error;
@@ -476,10 +472,12 @@ const methods = (() => {
             const { data } = members
                 ? await this.client.im.chatMembers.get({ path: { chat_id: resource(chat) }, params: { ...params, member_id_type: 'open_id' } })
                 : await this.client.im.chat.list({ params: { ...params, user_id_type: 'open_id' } });
-            if (!Array.isArray(data.items)) return { problem: 'Invalid Feishu list response' };
+            if (!Array.isArray(data.items)) throw new ImFailure('invalid', 'Invalid Feishu list response');
             const found = !!continuation.found || !!chat && !members && data.items.some(item => item.chat_id === chat);
-            if (chat && !members && !data.has_more) return found ? { items: [], continuation: { joined: true } }
-                : { problem: 'Choose a chat the bot has joined' };
+            if (chat && !members && !data.has_more) {
+                if (!found) throw new ImFailure('configuration', 'Choose a chat the bot has joined');
+                return { items: [], continuation: { joined: true } };
+            }
             const items = chat && !members ? [] : data.items.map(item => {
                 const id = field(members ? item.member_id : item.chat_id, 'ID');
                 return { id, name: String(item.name ?? id) };
@@ -541,7 +539,6 @@ const methods = (() => {
             };
         }
     };
-    // Only the public entry point translates sanitized failures to a result.
     const reads = new Set(['attachment', 'chats', 'members', 'history', 'context']);
     const operations = Object.keys(api).filter(key => !['deliver', 'page'].includes(key));
     return Object.fromEntries(operations.map(key => [key, async function (input) {
@@ -556,15 +553,10 @@ const methods = (() => {
                 key === 'authenticate' || key === 'identity', retryRead);
             return api[key].call(local, input);
         };
-        try {
-            try { return await invoke(reads.has(key)); }
-            catch (error) {
-                if (!(error instanceof RetryRead)) throw error;
-                return await invoke(false);
-            }
-        } catch (error) {
-            if (error instanceof FeishuError) return { fault: error.fault };
-            throw error;
+        try { return await invoke(reads.has(key)); }
+        catch (error) {
+            if (!(error instanceof RetryRead)) throw error;
+            return invoke(false);
         }
     }]));
 })()

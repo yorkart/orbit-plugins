@@ -13,6 +13,10 @@ const program = await load(plugin);
 const app_id = 'cli_abcdef0011223344';
 const config = { app_id };
 const account = { id: JSON.stringify([app_id,'ou_bot']) };
+const failure = task => task.then(() => assert.fail('Expected IM failure'), error => {
+  assert.equal(error.info?.kind, 'im');
+  return error.info;
+});
 const invoke = (name, input, runtime) => program[name].call(Object.assign(Object.create(program), {
   signal: AbortSignal.timeout(4000), cache: new Map(), ...runtime, emit: value => runtime.emit({kind:'event',value}),
 }), { config, secret:'PRIVATE', ...input });
@@ -45,17 +49,18 @@ test('packaged SDK verifies bot credentials, refreshes expired tokens, isolates 
   assert.equal(grants, 3);
   await invoke('identity', {}, runtime);
   assert.equal(grants, 4);
-  assert.equal((await invoke('authenticate', {config:{}}, runtime)).fault.code, 'configuration');
+  assert.equal((await failure(invoke('authenticate', {config:{}}, runtime))).category, 'configuration');
 });
 
 test('permission failures expose scoped guidance without upstream diagnostics', async () => {
-  const result = await invoke('members', {account,chat:'oc_team',continuation:{joined:true}}, {
+  const result = await failure(invoke('members', {account,chat:'oc_team',continuation:{joined:true}}, {
     request: async url => url.includes('/tenant_access_token/')
       ? Response.json({code:0,expire:7200,tenant_access_token:'token'})
       : Response.json({code:99991672,msg:'PRIVATE',error:{permission_violations:[
         {subject:'im:chat.members:read'},{subject:'PRIVATE'}]}}, {status:400}),
-  });
-  assert.match(result.fault.message, /im:chat.members:read/);
+  }));
+  assert.equal(result.category, 'authorization');
+  assert.match(result.message, /im:chat.members:read/);
   assert.doesNotMatch(JSON.stringify(result), /PRIVATE/);
 });
 
@@ -123,7 +128,7 @@ test('a rejected token is evicted without automatically repeating a reply', asyn
     if (url.endsWith('/reply')) { posts++; return Response.json({code:99991663,msg:'expired'}); }
     return Response.json({code:0,data:{items:[]}});
   }};
-  assert.equal((await invoke('reply',{target:'om_id',text:'ok',uuid:'test'},runtime)).fault.code,99991663);
+  assert.equal((await failure(invoke('reply',{target:'om_id',text:'ok',uuid:'test'},runtime))).code,99991663);
   await invoke('chats',{account},runtime);
   assert.equal(grants,2);
   assert.equal(posts,1);
@@ -164,12 +169,13 @@ test('attachment reads evict rejected tokens and repeat once on either HTTP or A
 test('permanent attachment failures stop after one refresh and keep diagnostics private', async () => {
   for (const code of [99991663,99991672]) {
     let reads = 0;
-    const result = await invoke('attachment',{ messageId:'om_one',key:'img_one' },{request:async url => {
+    const result = await failure(invoke('attachment',{ messageId:'om_one',key:'img_one' },{request:async url => {
       if (url.includes('/tenant_access_token/')) return Response.json({code:0,expire:7200,tenant_access_token:'token'});
       reads++;
       return Response.json({code,msg:'PRIVATE'},{status:403});
-    }});
-    assert.equal(result.fault.code,code);
+    }}));
+    assert.equal(result.category, code === 99991663 ? 'credentials' : 'authorization');
+    assert.equal(result.code,code);
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
     assert.equal(reads,code === 99991663 ? 2 : 1);
   }
@@ -188,4 +194,14 @@ test('native token cache rotates on credential change and cannot revive a previo
   let current;
   for (current of ['one','one','two','one']) await invoke('chats', {account,secret:current}, runtime);
   assert.equal(grants, 3);
+});
+
+test('oversized history items reject the page before a cursor can be committed', async () => {
+  const request = async url => url.includes('/tenant_access_token/')
+    ? Response.json({ code:0, expire:7200, tenant_access_token:'token' })
+    : Response.json({ code:0, data:{ items:[{
+      message_id:'om_big', chat_id:'oc_chat', create_time:'1710000000000', msg_type:'text',
+      sender:{ id:'ou_user', sender_type:'user' }, body:{ content:JSON.stringify({text:'大'.repeat(360000)}) },
+    }] } });
+  await assert.rejects(invoke('history', { account, chat:'oc_chat', direct:false }, { request }), RangeError);
 });
