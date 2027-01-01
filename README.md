@@ -1,8 +1,8 @@
 # Orbit plugins
 
 This repository maintains the Orbit Plugin API v3 implementations.
-The registry publishes six independent packages from `plugins/`, including
-the Feishu application, personal WeChat, Feishu Bot, WeCom Bot, GitHub and GitLab.
+The registry publishes five packages from `plugins/` — Feishu, personal
+WeChat, WeCom Bot, GitHub and GitLab.
 Each plugin ships one trusted Node.js ESM backend. Each connection has its
 own process. Plugins have the filesystem, network and execution access of
 the Orbit Server user. Install only code from publishers you trust.
@@ -14,23 +14,23 @@ Open **Settings → Plugins**. Refresh the official source, import selected .orb
 **Update** to switch an installed version. Install, update and uninstall take
 effect immediately. Remove account references and connections before uninstall.
 The publisher and compatibility contract remain bound to the ID.
- Create global accounts in **Settings → Plugins**. Choose a connection, repository scope and admission policy in each namespace under **Assistant → Subscriptions**. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
+Create global accounts in **Settings → Plugins**. Choose a connection, repository scope and admission policy in each namespace under **Assistant → Subscriptions**. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
 
 For message delivery, create or reuse connections in **Settings → Notifications** and select them for task completion or automation failure notifications.
 
 ## IM operations
 
 The package tests validate every declared operation and authentication
-handler against the SDK map. Both programs implement the SDK's authentication contract.
+handler against the SDK map. Feishu and WeChat implement the SDK's authentication contract.
 Feishu verifies the application secret and checks the bot identity. WeChat verifies the account and scanner during restoration.
 An opaque continuation carries pending scan state. Only the prompt reaches
 the plugin settings frame. All IM packages use the same settings bridge.
 
 | Program | Notifications | Subscriptions | Other operations |
 | --- | --- | --- | --- |
-| Feishu application | Yes | Yes | Replies, reactions, history, context, image downloads, chats and members |
+| Feishu | Yes | Yes | Replies, reactions, history, context, image downloads, chats and members |
 | Personal WeChat | Yes | No | QR pairing and refresh of the scanner's private delivery context |
-| Feishu Bot and WeCom Bot packages | Yes | No | Webhook delivery |
+| WeCom Bot | Yes | No | Group webhook delivery |
 
 The Feishu program converts live events and history into the same `ImMessage`
 and normalizes context rows, image references and delivery receipts before
@@ -56,10 +56,15 @@ using `orbit.receipt(testId, received)`.
 
 ## Official IM packages and SDK upgrades
 
-Install `orbit-feishu` or `orbit-wechat` from the official HTTPS source.
+Install `orbit-feishu`, `orbit-wechat` or `wecom-bot` from the official HTTPS source.
 Review the publisher and package digest. API v2 packages and connections are
 discarded. Create new connections and explicitly select each destination
-and subscription. Webhook packages remain separate choices.
+and subscription.
+
+For Feishu, create one connection with the app's App ID and App Secret.
+Select it in **Settings → Notifications** to send cards to the app owner.
+Reuse it in **Assistant → Subscriptions** to select the chats to monitor.
+The connection form requires no chat ID.
 
 Feishu 4 bundles `@larksuiteoapi/node-sdk` at build time. The custom app
 uses App ID and App Secret for bot authentication. Personal logins, platform

@@ -11,6 +11,16 @@ const plugins = catalog.plugins.map(item => {
   const bytes = read(filename(item));
   return { plugin: decodeBundle(bytes), bytes, item };
 });
+
+test('one Feishu package handles notifications and chat subscriptions', () => {
+  const entries = plugins.filter(({ item }) => item.origin === 'https://open.feishu.cn');
+  assert.deepEqual(entries.map(({ item }) => item.id), ['orbit-feishu']);
+  const { plugin } = entries[0];
+  for (const capability of ['auth.connect', 'message.send', 'message.listen', 'chat.list'])
+    assert.ok(plugin.capabilities.includes(capability));
+  assert.doesNotMatch(plugin.frontend.html, /<input\b[^>]*\bname=["']chat(?:_?id)?["']/i);
+});
+
 test('each installed connector is independently distributable with a stable upgrade contract', async () => {
   const { installationContract, upgradeIssue } = await import('@yorkart/orbit-sdk/lifecycle');
   const expected = ['checksums.txt', 'registry.json', 'THIRD_PARTY_NOTICES.txt', ...catalog.plugins.map(filename)];
@@ -94,12 +104,13 @@ for (const { plugin, bytes, item } of plugins) {
         assert.equal(typeof methods.identity, 'function');
         return;
       }
-      methods.http = methods.publish = async ({ path, method }) => {
-        if (path.includes('token')) return { code: 0, tenant_access_token: 'test' };
+      methods.http = async ({ path, method, body }) => {
+        assert.equal(path, '/cgi-bin/webhook/send?key=test');
         assert.equal(method, 'POST');
-        return { code: 0, errcode: 0 };
+        assert.deepEqual(body, { msgtype: 'text', text: { content: 'OK\ndone' } });
+        return { errcode: 0 };
       };
-      assert.equal(await methods.send({ secret: 'test', config: { appId: 'test', chat: 'room' }, message: { title: 'OK', fields: [], body: 'done' } }), true);
+      assert.equal(await methods.send({ secret: 'test', message: { title: 'OK', fields: [], body: 'done' } }), true);
     }
   });
 }
