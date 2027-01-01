@@ -1,4 +1,5 @@
-(() => {
+import { connector, paused } from '../../shared/connector.js';
+const methods = (() => {
 const encodedPath = value => value.split('/').map(encodeURIComponent).join('/');
 const user = value => ({ id: String(value?.id ?? ''), username: value?.username ?? '', display_name: value?.name || value?.username || '' });
 const summary = mr => ({ number: mr.iid, status: mr.state === 'opened' ? 'open' : mr.state,
@@ -213,7 +214,7 @@ return ({
         } else {
           if (event) await this.publish({ publish: [event] });
           try { await this.discussions({ ...input, continuation: discussion }, ref, checkpoint); }
-          catch (error) { failure ??= error; }
+          catch (error) { if (error === paused) throw error; failure ??= error; }
         }
       }
     }, resume?.page);
@@ -294,3 +295,5 @@ return ({
   }
 });
 })()
+
+export default connector(methods);

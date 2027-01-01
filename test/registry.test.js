@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { decodeBundle, filename } from '@yorkart/orbit-sdk';
-import vm from 'node:vm';
+import { load } from './load.js';
 
 const read = file => readFileSync(new URL('../dist/' + file, import.meta.url));
 const catalog = JSON.parse(read('registry.json'));
@@ -43,14 +43,14 @@ test('every official package declares its own distinct artwork and localized cat
 });
 for (const { plugin, bytes, item } of plugins) {
   test(plugin.id + ' registry digest and entry points', async () => {
-    assert.equal(catalog.schemaVersion, 2);
+    assert.equal(catalog.schemaVersion, 3);
     assert.equal(createHash('sha256').update(bytes).digest('hex'), item.distribution.sha256);
     assert.equal(bytes.length, item.distribution.size);
     assert.equal(plugin.id, item.id);
     assert.equal(item.distribution.url, (process.env.ORBIT_BASE_URL ? process.env.ORBIT_BASE_URL.replace(/\/$/, '') + '/' : '') + filename(item));
     assert.doesNotMatch(JSON.stringify(item), /frontend|handlers|resources|SKILL|<script>/);
     // Only test local source from this checkout. Server uses its own isolated runtime.
-    const methods = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
+    const methods = await load(plugin);
     if (plugin.git) {
       methods.http = methods.publish = async ({ path }) => {
         assert.match(path, /\/user$/);
@@ -88,8 +88,8 @@ for (const { plugin, bytes, item } of plugins) {
       assert.equal(sent.requests[0].body.body, 'done\n\n<!-- fixture -->');
       assert.equal(sent.value, true);
     } else {
-      assert.match(plugin.frontend.html, /orbit.connect.v2/);
-      if (plugin.resources) {
+      assert.match(plugin.frontend.html, /orbit.connect.v3/);
+      if (plugin.capabilities.includes('auth.connect')) {
         assert.equal(typeof methods.authenticate, 'function');
         assert.equal(typeof methods.identity, 'function');
         return;
@@ -104,13 +104,13 @@ for (const { plugin, bytes, item } of plugins) {
   });
 }
 
-function gitlab() {
+async function gitlab() {
   const { plugin } = plugins.find(row => row.plugin.id === 'gitlab');
-  return vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
+  return await load(plugin);
 }
 
 test('GitLab follows paginated discussions and carries the last acknowledged page', async () => {
-  const api = gitlab(), requests = [], batches = [];
+  const api = await gitlab(), requests = [], batches = [];
   const ref = { repository: 'group/nested/repo', number: 3, url: 'https://gitlab.com/group/nested/repo/-/merge_requests/3' };
   const note = { author: { id: 2, username: 'alice' }, id: 8, created_at: '2026-01-05', body: 'ok' };
   api.http = api.publish = async operation => {
@@ -127,7 +127,7 @@ test('GitLab follows paginated discussions and carries the last acknowledged pag
 });
 
 test('GitLab repository checkpoints resume inside an MR and recover when the anchor moves', async () => {
-  const api = gitlab(), repository = 'org/repo';
+  const api = await gitlab(), repository = 'org/repo';
   const input = { repository, tracked: [], token: 'fixture', identity: { id: '1' }, bots: [], since: '2026-01-01', until: '2026-02-01' };
   const row = iid => ({ id: iid, iid, web_url: 'https://gitlab.com/org/repo/-/merge_requests/' + iid });
   const run = async (continuation, rows, next = '') => {
@@ -157,7 +157,7 @@ test('GitLab repository checkpoints resume inside an MR and recover when the anc
 });
 
 test('GitLab reply deduplication stops on a matching reply across discussion pages', async () => {
-  const api = gitlab(), paths = [];
+  const api = await gitlab(), paths = [];
   api.http = api.publish = async ({ path }) => {
     paths.push(path);
     assert.ok(paths.length <= 2);
@@ -174,14 +174,13 @@ test('GitLab reply deduplication stops on a matching reply across discussion pag
 for (const { plugin } of plugins.filter(item => item.plugin.git)) {
   test(plugin.id + ' workbench uses the verified identity and only reads member files at review revisions', async () => {
     assert.ok(plugin.capabilities.includes('git.read'));
-    const api = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
+    const api = await load(plugin);
     const input = { repository: 'org/repo', token: 'secret', identity: { id:'19' }, number: 3, path:'file.txt', state:'open' };
     const me = { id:19, login:'user', username:'user' };
     const request = { number:3, iid:3, user:me, author:me, head:{sha:'head'}, base:{sha:'tip'},
       diff_refs:{base_sha:'base',head_sha:'head'}, changed_files:1, changes_count:'1' };
     const file = { id:1, filename:'file.txt', new_path:'file.txt', old_path:'file.txt', diff:'@@ example', patch:'@@ example' };
     const reads = [];
-    api.decodeFile = async text => ({text, binary:false, truncated:false});
     api.http = async ({path, response, headers}) => {
       assert.equal(headers.authorization ?? headers['private-token'], plugin.id === 'github' ? 'Bearer secret' : 'secret');
       const route = path.split('?')[0];
@@ -190,7 +189,7 @@ for (const { plugin } of plugins.filter(item => item.plugin.git)) {
       if (route.includes('/compare/')) return {merge_base_commit:{sha:'base'}};
       if (route.endsWith('/file.txt')) {
         reads.push(path);
-        return { encoding:'base64', content:path.split('ref=')[1] };
+        return { encoding:'base64', content:Buffer.from(path.split('ref=')[1]).toString('base64') };
       }
       if (!path.includes('?')) return { owner:{avatar_url:'https://img.example/avatar'}, namespace:{avatar_url:'/avatar'} };
       const data = /\/(pulls|merge_requests)$/.test(route) ? [request,{...request,user:{},author:{}}]
@@ -211,3 +210,27 @@ for (const { plugin } of plugins.filter(item => item.plugin.git)) {
     assert.match((await api.commitLinks({...input,commit:'abc'})).commit_url,/\/commit\/abc$/);
   });
 }
+
+test('GitLab counts requests and published batches and yields at a resumable checkpoint', async () => {
+  const api = await gitlab();
+  const input = {repository:'org/repo',tracked:[],token:'fixture',identity:{id:'1'},bots:[],since:'2026-01-01'};
+  const read = [];
+  let cursor;
+  api.publish = async batch => { if (batch.checkpoint) cursor = batch.checkpoint; };
+  api.http = async ({path}) => {
+    if (path.includes('/discussions')) {
+      read.push(Number(path.split('/').at(-2)));
+      return {data:[]};
+    }
+    const offset = (Number(new URL(path,api.platform.origin).searchParams.get('page')) - 1) * 100;
+    return {data:Array.from({length:Math.min(100,171-offset)},(_,i) => {
+      const iid = offset+i+1;
+      return {iid,id:iid,author:{id:2,username:'alex'},title:'Review',created_at:input.since,
+        web_url:api.platform.webOrigin + '/org/repo/-/merge_requests/' + iid};
+    })};
+  };
+  assert.deepEqual(await api.pollIntake(input), {paused:true});
+  assert.ok(cursor && read.length > 0 && read.length < 171);
+  await api.pollIntake({...input,continuation:cursor});
+  assert.deepEqual(read,Array.from({length:171},(_,i)=>i+1));
+});

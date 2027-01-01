@@ -1,4 +1,5 @@
-({
+import { connector } from '../../shared/connector.js';
+const methods = ({
   async token(config, secret) {
     const result = await this.http({ path: '/open-apis/auth/v3/tenant_access_token/internal', method: 'POST',
       body: { app_id: config.appId, app_secret: secret } });
@@ -18,3 +19,5 @@
     return result.code === 0;
   }
 })
+
+export default connector(methods);

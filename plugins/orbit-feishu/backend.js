@@ -1,4 +1,8 @@
-(() => {
+import { connector } from '../../shared/connector.js';
+import { ImFailure, assertImEventSize, isImMessage, maxImIdLength, maxImImages } from '@yorkart/orbit-sdk/im-events';
+import { client, listen, RetryRead } from './client.js';
+
+const methods = (() => {
     // Only permissions used by this adapter may appear in diagnostics. Never echo arbitrary provider fields.
     const diagnosticScopes = new Set(['im:chat', 'im:chat:read', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read',
       'im:message', 'im:message:readonly', 'im:message:send_as_bot', 'im:message:send', 'im:message.reactions:write_only', 'im:message.history:readonly',
@@ -25,31 +29,22 @@
     }
 
     /** Read only numeric API codes and known categories/scopes, never upstream messages or credentials. */
-    function apiFailure({ args, outputs }) {
-      if (args[0] !== 'api' || !['GET', 'POST'].includes(args[1] ?? '') || !/^\/open-apis\/[a-zA-Z0-9/_-]+$/u.test(args[2] ?? '')) return;
-      for (const output of outputs) {
-        if (output.length > 8192) continue;
-        try {
-          const envelope = object(JSON.parse(output));
-          const error = object(envelope.error);
-          if (envelope.ok !== false) continue;
-          const code = typeof error.code === 'number' && Number.isSafeInteger(error.code) ? error.code : undefined;
-          // The official CLI classifies missing app permissions as authorization (exit 3), not api (exit 1).
-          if (error.type === 'authorization' || error.type === 'api' && [230027, 99991672].includes(code)) {
-            const subtype = ['app_scope_not_applied', 'missing_scope', 'access_denied'].find(value => value === error.subtype);
-            const scopes = Array.isArray(error.missing_scopes)
-              ? [...new Set(error.missing_scopes.filter((scope) => typeof scope === 'string' && diagnosticScopes.has(scope)))] : [];
-            const permission = permissionGuidance(args[1], args[2]);
-            const message = `Feishu ${args[1]} ${args[2]} failed (${code === undefined ? '' : `API ${code}: `}authorization${subtype ? `/${subtype}` : ''}). ${permission}${scopes.length ? ` Permission scopes reported by Feishu: ${scopes.join(', ')}.` : ''}`;
-            return { code, message, gone: false, category: 'authorization' };
-          }
-          if (error.type !== 'api' || code === undefined) continue;
-          const invalid = error.subtype === 'invalid_parameters';
-          const gone = code === 230011 || /withdrawn/iu.test(String(error.message ?? ''))
-            || Math.floor(code / 100) === 2300 && /not found/iu.test(String(error.message ?? ''));
-          return { code, message: `Feishu ${args[1]} ${args[2]} failed (API ${code}${invalid ? ': invalid_parameters' : ''}). ${invalid ? 'Check the request parameters.' : 'Check the app permissions, published version and API error code.'}`, gone, category: 'api' };
-        } catch { /* Unstructured diagnostics stay private. */ }
-      }
+    function apiFailure(method, path, result) {
+        const code = Number.isSafeInteger(result?.code) ? result.code : undefined;
+        if (path.includes('/tenant_access_token/'))
+            throw new ImFailure('configuration', 'Could not verify the Feishu App ID and App Secret.');
+        if (code === undefined) throw new ImFailure('invalid', 'Invalid Feishu API response');
+        const authorization = [230027, 99991672].includes(code);
+        const violations = result?.error?.permission_violations;
+        const scopes = Array.isArray(violations)
+            ? [...new Set(violations.map(item => item?.subject).filter(scope => diagnosticScopes.has(scope)))] : [];
+        const guidance = authorization ? permissionGuidance(method, path) : 'Check the application credentials, permissions and published version.';
+        const message = 'Feishu ' + method + ' ' + path + ' failed' + (code ? ' (API ' + code + ')' : '') + '. ' + guidance
+            + (scopes.length ? ' Permission scopes reported by Feishu: ' + scopes.join(', ') + '.' : '');
+        const gone = code === 230011 || !authorization && Math.floor(code / 100) === 2300 && /withdrawn|not found/iu.test(String(result?.msg ?? ''));
+        const category = gone ? 'gone' : authorization ? 'authorization' :
+            [99991661,99991663,99991668].includes(code) ? 'credentials' : 'api';
+        throw new ImFailure(category, message, { code, retryable: category === 'api' });
     }
 
     function object(value) {
@@ -64,13 +59,14 @@
         }
         return size;
     }
-    function queryString(values) {
-        return Object.entries(values).map(([key, value])=>key + '=' + encodeURIComponent(value)).join('&');
+    function resource(value) {
+        if (typeof value !== 'string' || !/^[a-zA-Z0-9_-]{1,512}$/u.test(value)) throw Error('Invalid Feishu resource');
+        return value;
     }
     class FeishuFormatError extends Error {
     }
     const field = (value, name)=>{
-        if (typeof value !== 'string' || !value || value.length > 512) throw new FeishuFormatError(`Invalid Feishu ${name}`);
+        if (typeof value !== 'string' || !value || value.length > maxImIdLength) throw new FeishuFormatError(`Invalid Feishu ${name}`);
         return value;
     };
     function messageResource(value, fallbackChat) {
@@ -79,19 +75,36 @@
         return [
             fallbackChat ?? event.chat_id,
             event.message_id
-        ].filter((id)=>typeof id === 'string' && !!id).map((id)=>id.slice(0, 512)).join('/');
+        ].filter((id)=>typeof id === 'string' && !!id).map((id)=>id.slice(0, maxImIdLength)).join('/');
     }
     function images(text) {
         const keys = [...new Set(text.match(/\bimg_[a-zA-Z0-9_-]+\b/gu) ?? [])];
-        return keys.length ? { images: keys } : {};
+        // Plain text may contain strings resembling image keys. Preserve
+        // the text even when a candidate cannot be an attachment.
+        const images = keys.filter(key => key.length <= maxImIdLength).slice(0, maxImImages);
+        return images.length ? { images } : {};
+    }
+    // History and live payloads carry the same serialized IM content.
+    function contentText(value) {
+        let data = value;
+        try { data = JSON.parse(String(value)); } catch { /* Plain text. */ }
+        if (typeof data === 'string') return data;
+        if (typeof data?.text === 'string') return data.text;
+        const post = data?.zh_cn ?? data?.en_us ?? data;
+        if (Array.isArray(post?.content) && post.content.every(Array.isArray)) {
+            const lines = post.content.map(line => line.map(node => {
+                if (node?.tag === 'at') return node.user_id ?? node.user_name ?? '';
+                if (node?.tag === 'img') return node.image_key ?? '';
+                if (node?.tag === 'a') return [node.text,node.href].filter(Boolean).join(' ');
+                return node?.text ?? JSON.stringify(node);
+            }).join(''));
+            return [post.title,...lines].filter(Boolean).join('\n');
+        }
+        return JSON.stringify(data) ?? '';
     }
     function contextMessage(row) {
         const sender = row.sender ?? {};
-        let text = String(row.text ?? row.body?.content ?? '');
-        try {
-            const content = object(JSON.parse(text));
-            text = typeof content.text === 'string' ? content.text : JSON.stringify(content);
-        } catch { /* Plain text or a system message. */ }
+        const text = contentText(row.text ?? row.body?.content ?? '');
         const timestamp = String(row.create_time ?? '');
         return { id: row.message_id, chat_id: row.chat_id, from: String(sender.open_bot_id ?? sender.id ?? ''),
             at: /^\d+$/u.test(timestamp) ? new Date(Number(timestamp)).toISOString() : timestamp,
@@ -117,7 +130,7 @@
         const time = /^\d+$/u.test(String(event.create_time)) ? Number(event.create_time) : Date.parse(String(event.create_time));
         if (!Number.isFinite(time) || Math.abs(time) > 8.64e15) throw new FeishuFormatError('Invalid Feishu message time');
         const text = mentions.reduce((text, mention)=>typeof mention.key === 'string' && mention.key && typeof mention.name === 'string' ? text.replaceAll(mention.key, `@${mention.name}`) : text, event.content);
-        return {
+        const result = {
             id,
             chat,
             sender,
@@ -131,25 +144,25 @@
             root: typeof event.root_id === 'string' ? event.root_id : '',
             human: event.sender_type === 'user'
         };
+        assertImEventSize({ type: 'message', message: result });
+        if (!isImMessage(result)) throw new FeishuFormatError('Invalid Feishu message');
+        return result;
     }
     function eventFor(message, { chat, direct, thread }) {
         if (message.chat_id && message.chat_id !== chat) throw new Error('Feishu history crossed the requested chat');
         if (thread && message.thread_id && message.thread_id !== thread) throw new Error('Feishu history crossed the requested topic');
         if (message.deleted === true) return;
-        let content = object(message.body ?? {}).content ?? message.content ?? '';
-        try {
-            content = JSON.parse(String(content));
-        } catch  {}
-        const text = content !== null && typeof content === 'object' && !Array.isArray(content) ? object(content).text : undefined;
+        const content = contentText(object(message.body ?? {}).content ?? message.content ?? '');
         const sender = object(message.sender);
         return {
             ...message,
             chat_id: chat,
             chat_type: direct ? 'p2p' : 'group',
             sender_id: sender.open_bot_id ?? sender.id ?? '',
+            mentions: Array.isArray(message.mentions) ? message.mentions.map(m => ({ ...m, id: m?.id?.open_id ?? m?.id })) : [],
             sender_type: sender.sender_type === 'user' ? 'user' : 'bot',
             thread_id: message.thread_id || thread || '',
-            content: typeof content === 'string' ? content : typeof text === 'string' ? text : JSON.stringify(content) ?? ''
+            content
         };
     }
     class Fences {
@@ -324,94 +337,41 @@
             return part;
         });
     }
-    class CliError {
-        constructor(fault) { this.fault = fault; }
-    }
-    const fail = (message, code = 'feishu_cli_failed') => { throw new CliError({ message, code }); };
     const api = {
-        async command({ args, input }) {
-            const result = await this.tool({ args, input });
-            if (result.output.length > 4194304) fail('Feishu command output exceeds 4 MiB');
-            if (result.ok) return result.output;
-            const error = apiFailure({ args, outputs: [result.output, result.diagnostic] });
-            if (error) throw new CliError(error);
-            fail('Feishu command failed. Check the app credentials, permissions and network.');
-        },
-        async api({ path, body }) {
-            const [route, query] = path.split('?');
-            if (!/^\/open-apis\/[a-zA-Z0-9_/-]+$/u.test(route)) throw Error();
-            const args = ['api', body === undefined ? 'GET' : 'POST', route, '--as', 'bot', '--format', 'json'];
-            if (query) args.push('--params', JSON.stringify(Object.fromEntries(query.split('&').map(item =>
-              item.split('=').map(value => decodeURIComponent(value.replace(/\+/gu, ' ')))))));
-            if (body !== undefined) args.push('--data', '-');
-            const output = await this.command({ args, input: JSON.stringify(body) });
-            let result;
-            try { result = object(JSON.parse(output.trim())); }
-            catch { fail('Invalid Feishu CLI JSON response', 'feishu_invalid_response'); }
-            if (result.ok !== true) {
-                const error = apiFailure({ args, outputs: [output] });
-                if (error) throw new CliError(error);
-                fail('Feishu API request failed. Check the app permissions and published version.', 'feishu_api_failed');
-            }
-            if (!result.data || typeof result.data !== 'object' || Array.isArray(result.data))
-                fail('Feishu CLI response is missing its API data', 'feishu_invalid_response');
-            return { code: 0, data: result.data };
-        },
-        async setup({ app, secret }) {
-            await this.command({ args: ['config','init','--app-id',app,'--app-secret-stdin','--lang','en'], input: secret + '\n' });
-            await this.command({ args: ['config','strict-mode','bot','--global'] });
-        },
         async authenticate({ config, secret }) {
-            const appId = config.app_id;
-            if (typeof appId !== 'string' || typeof secret !== 'string' || !/^[a-zA-Z0-9_]{1,128}$/u.test(appId) || !/^\S{1,512}$/u.test(secret))
-                fail('Enter the App ID and App Secret.', 'configuration');
-            const remote = await this.checkApp({appId,secret});
-            await this.setup({app:appId,secret});
-            const account = await this.identity({ config });
-            if (JSON.stringify([appId,remote.id]) !== account.id) fail('Feishu bot identity changed during verification', 'configuration');
-            return {state:'verified',account};
-        },
-        async checkApp({ appId, secret }) {
-            const token = await this.http({ path: '/open-apis/auth/v3/tenant_access_token/internal', method: 'POST',
-                body: { app_id: appId, app_secret: secret } });
-            if (token.code !== 0) throw Error();
-            const result = await this.http({ path: '/open-apis/bot/v3/info/',
-                headers: { authorization: 'Bearer ' + field(token.tenant_access_token, 'access token') } });
-            if (result.code !== 0) throw Error();
-            return { id: field(result.bot.open_id, 'bot ID'), name: String(result.bot.app_name ?? '') };
+            if (typeof config.app_id !== 'string' || !/^[a-zA-Z0-9_]{1,128}$/u.test(config.app_id) || typeof secret !== 'string' || !/^\S{1,512}$/u.test(secret))
+                throw new ImFailure('configuration', 'Enter the App ID and App Secret.');
+            return { state: 'verified', account: await this.identity({ config }) };
         },
         async identity({ config: { app_id: app } }) {
-            const status = await this.command({ args: ['auth','status'] });
-            let parsed;
-            try { parsed = object(JSON.parse(status.slice(status.indexOf('{')))); }
-            catch { fail('Invalid Feishu authentication status'); }
-            if (parsed.appId !== app || parsed.identities?.bot?.status !== 'ready')
-                fail('Feishu bot authentication is not ready', 'configuration');
-            if (!/strict-mode:\s*bot\b/u.test(await this.command({ args: ['config','strict-mode'] })))
-                fail('Feishu CLI must use bot-only authentication', 'configuration');
-            const { data: bot } = await this.api({ path: '/open-apis/bot/v3/info/' });
+            const { bot } = await this.client.request({ url: '/open-apis/bot/v3/info/', method: 'GET' });
             return { id: JSON.stringify([app,field(bot.open_id, 'bot ID')]), name: String(bot.app_name ?? '') };
         },
         async attachment({ messageId, key }) {
             if (!/^om_[a-zA-Z0-9_-]+$/u.test(messageId) || !/^img_[a-zA-Z0-9_-]+$/u.test(key)) throw Error();
-            const { bytes } = await this.tool({ args: ['im','+messages-resources-download','--message-id',messageId,
-                '--file-key',key,'--type','image','--output','./image','--as','bot'], download: true });
-            return { bytes };
+            const file = await this.client.im.messageResource.get({
+                path: { message_id: messageId, file_key: key }, params: { type: 'image' },
+            });
+            return { bytes: file.getReadableStream().bytes };
         },
-        async listen({ account }) {
-            while (true) {
-                const item = await this.watch({ args: ['event','consume','im.message.receive_v1','--as','bot'], ready: '[event] ready' });
-                if (item.ready) await this.emit({ type: 'ready' });
-                else {
-                    const message = this.event({ value: item.event, account });
-                    if (message && !message.problem) await this.emit({ type: 'message', message });
-                    if (message?.problem) await this.emit({ type: 'invalid', reason: message.problem, resource: messageResource(item.event), chat: typeof item.event?.chat_id === 'string' ? item.event.chat_id : '', direct: item.event?.chat_type === 'p2p' });
+        async listen(input) {
+            await listen(this, input, apiFailure, async ({ message, sender }) => {
+                let decoded;
+                try {
+                    if (!['group','p2p'].includes(message.chat_type) || !['user','app','bot'].includes(sender.sender_type))
+                        throw Error('Invalid Feishu event');
+                    const value = eventFor({ ...message, sender: { sender_type: sender.sender_type,
+                        id: sender.sender_id?.open_id ?? sender.sender_id?.app_id } },
+                        { chat: message.chat_id, direct: message.chat_type === 'p2p' });
+                    decoded = decodeMessage(value, input.account);
+                } catch (error) {
+                    if (error instanceof RangeError) throw error;
+                    await this.emit({ type: 'invalid', reason: 'Invalid Feishu event', resource: messageResource(message),
+                        chat: typeof message?.chat_id === 'string' ? message.chat_id : '', direct: message?.chat_type === 'p2p' });
+                    return;
                 }
-            }
-        },
-        event ({ value, account }) {
-            try { return decodeMessage(value, account); }
-            catch (error) { if (error instanceof CliError) throw error; return { problem: error.message }; }
+                if (decoded) await this.emit({ type: 'message', message: decoded });
+            });
         },
         async history ({ chat, direct, thread, start, end, cursor, account }) {
             const query = {
@@ -425,12 +385,8 @@
                 query.end_time = String(Math.ceil(end / 1000));
             }
             if (cursor) query.page_token = cursor;
-            const { data } = await this.api({
-                path: '/open-apis/im/v1/messages?' + queryString(query)
-            });
-            if (!Array.isArray(data.items)) return {
-                problem: 'Invalid Feishu history response'
-            };
+            const { data } = await this.client.im.message.list({ params: query });
+            if (!Array.isArray(data.items)) throw new ImFailure('invalid', 'Invalid Feishu history response');
             const items = data.items.map((message)=>{
                 try {
                     const raw = eventFor(object(message), {
@@ -446,6 +402,7 @@
                     // Self messages are ignored by both live and history consumers.
                     return event ? { event } : undefined;
                 } catch (error) {
+                    if (error instanceof RangeError) throw error;
                     return {
                         resource: messageResource(message, chat),
                         error: error.message
@@ -458,36 +415,20 @@
                 cursor: data.page_token
             };
         },
-        cards ({ message, owner, deliveryId }) {
-            try {
-                return feishuCards(message, owner, deliveryId);
-            } catch (error) {
-                return {
-                    problem: error.message
-                };
-            }
-        },
         async send ({ message, deliveryId }) {
-            const response = await this.api({
-                path: '/open-apis/application/v6/applications/me?lang=zh_cn&user_id_type=open_id'
+            const response = await this.client.application.application.get({
+                path: { app_id: 'me' }, params: { lang: 'zh_cn', user_id_type: 'open_id' },
             });
             const { owner } = response.data.app;
-            if (owner.type !== 2) return {
-                problem: "The Feishu app owner is not an internal member. Configure an enterprise custom app bot."
-            };
-            if (typeof owner.owner_id !== 'string' || !/^ou_.+/.test(owner.owner_id)) return {
-                problem: "Feishu did not return a valid owner Open ID"
-            };
-            const cards = this.cards({
-                message,
-                owner: owner.owner_id,
-                deliveryId
-            });
-            if (cards.problem) return cards;
+            if (owner.type !== 2) throw new ImFailure('invalid', "The Feishu app owner is not an internal member. Configure an enterprise custom app bot.");
+            if (typeof owner.owner_id !== 'string' || !/^ou_.+/.test(owner.owner_id)) throw new ImFailure('invalid', "Feishu did not return a valid owner Open ID");
+            let cards;
+            try { cards = feishuCards(message, owner.owner_id, deliveryId); }
+            catch (error) { throw new ImFailure('invalid', error.message); }
             for (const [index, body] of cards.entries()){
                 if (index) await this.delay(250);
-                try { await this.api({ path: '/open-apis/im/v1/messages?receive_id_type=open_id', body }); }
-                catch { return { problem: 'Failed to send Feishu card (' + (index + 1) + '/' + cards.length + ')' }; }
+                try { await this.client.im.message.create({ params: { receive_id_type: 'open_id' }, data: body }); }
+                catch (error) { if (error instanceof ImFailure) throw error; throw new ImFailure('invalid', 'Failed to send Feishu card (' + (index + 1) + '/' + cards.length + ')'); }
             }
             return true;
         },
@@ -501,18 +442,19 @@
             return this.deliver(target, 'reactions', { reaction_type: { emoji_type: 'Get' } });
         },
         async deliver(target, action, body) {
-            const path = '/open-apis/im/v1/messages/' + encodeURIComponent(target) + '/' + action;
+            const request = { path: { message_id: resource(target) }, data: body };
             try {
-                const { data } = await this.api({path, body});
+                const { data } = action === 'reply' ? await this.client.im.message.reply(request)
+                    : await this.client.im.messageReaction.create(request);
                 const { chat_id, thread_id, root_id } = data;
                 return { status: 'sent', data: { chat_id, thread_id, root_id } };
             } catch (error) {
-                if (!(error instanceof CliError)) throw error;
-                const { code, gone, category } = error.fault;
-                if (gone) return { status: 'gone' };
+                if (!(error instanceof ImFailure)) throw error;
+                const { code, category } = error.info;
+                if (category === 'gone') return { status: 'gone' };
                 if (action === 'reactions') {
                     if ([230110,231003,231004,231005,232009].includes(code)) return { status: 'gone' };
-                    if (category === 'authorization' || code === 'feishu_permission_denied' ||
+                    if (category === 'authorization' ||
                         [231002,231008,231017,231018,231019,231020,231021,231022].includes(code)) return { status: 'ignored' };
                 }
                 throw error;
@@ -526,14 +468,16 @@
         },
         async page({ chat, continuation = {} }) {
             const members = !!chat && continuation.joined;
-            const path = members ? '/open-apis/im/v1/chats/' + encodeURIComponent(chat) + '/members?member_id_type=open_id'
-                : '/open-apis/im/v1/chats?user_id_type=open_id';
-            const resource = path + '&page_size=100' + (continuation.cursor ? '&page_token=' + encodeURIComponent(continuation.cursor) : '');
-            const { data } = await this.api({ path: resource });
-            if (!Array.isArray(data.items)) return { problem: 'Invalid Feishu list response' };
+            const params = { page_size: 100, page_token: continuation.cursor };
+            const { data } = members
+                ? await this.client.im.chatMembers.get({ path: { chat_id: resource(chat) }, params: { ...params, member_id_type: 'open_id' } })
+                : await this.client.im.chat.list({ params: { ...params, user_id_type: 'open_id' } });
+            if (!Array.isArray(data.items)) throw new ImFailure('invalid', 'Invalid Feishu list response');
             const found = !!continuation.found || !!chat && !members && data.items.some(item => item.chat_id === chat);
-            if (chat && !members && !data.has_more) return found ? { items: [], continuation: { joined: true } }
-                : { problem: 'Choose a chat the bot has joined' };
+            if (chat && !members && !data.has_more) {
+                if (!found) throw new ImFailure('configuration', 'Choose a chat the bot has joined');
+                return { items: [], continuation: { joined: true } };
+            }
             const items = chat && !members ? [] : data.items.map(item => {
                 const id = field(members ? item.member_id : item.chat_id, 'ID');
                 return { id, name: String(item.name ?? id) };
@@ -541,14 +485,12 @@
             return { items, ...(data.has_more && { continuation: { joined: !!members, found, cursor: field(data.page_token,'page cursor') } }) };
         },
         async context ({ meta, at, part, cursor, continuation }) {
-            const request = (path)=>this.api({
-                    path
-                });
+            const get = id => this.client.im.message.get({ path: { message_id: resource(id) } });
             const message = part === 'root' ? meta.root : part === 'parent' ? meta.parent : meta.message_id;
             if (part === 'thread' || part === 'around') {
                 let thread = String(continuation?.thread ?? meta.thread_id ?? '');
                 if (part === 'thread' && !thread) {
-                    const root = object(await request(`/open-apis/im/v1/messages/${encodeURIComponent(String(meta.root))}`));
+                    const root = object(await get(meta.root));
                     const items = object(root.data ?? {}).items;
                     thread = Array.isArray(items) && items[0] ? String(object(items[0]).thread_id ?? '') : '';
                     if (thread) return { continuation: { thread } };
@@ -566,7 +508,7 @@
                 };
                 if (part === 'around') query.end_time = String(Math.floor(Date.parse(at) / 1000) + 1);
                 if (cursor) query.page_token = cursor;
-                const result = object(await request(`/open-apis/im/v1/messages?${queryString(query)}`));
+                const result = object(await this.client.im.message.list({ params: query }));
                 if (result.code !== 0) return {
                     status: 'unavailable',
                     reason: `Feishu context read failed (${String(result.code)})`
@@ -583,7 +525,7 @@
                 status: 'unavailable',
                 reason: 'This message has no parent'
             };
-            const result = object(await request(`/open-apis/im/v1/messages/${encodeURIComponent(String(message))}`));
+            const result = object(await get(message));
             if (result.code !== 0) return {
                 status: 'unavailable',
                 reason: `Feishu read failed (${String(result.code)})`
@@ -597,18 +539,26 @@
             };
         }
     };
-    // Only the public entry point translates sanitized failures to a result.
-    return Object.fromEntries(Object.keys(api).map(key => [key, async function (input) {
+    const reads = new Set(['attachment', 'chats', 'members', 'history', 'context']);
+    const operations = Object.keys(api).filter(key => !['deliver', 'page'].includes(key));
+    return Object.fromEntries(operations.map(key => [key, async function (input) {
         const local = Object.assign(Object.create(this), api);
         if (input?.account && input.config) {
             const [app_id,id] = JSON.parse(input.account.id);
             if (app_id !== input.config.app_id) throw Error();
             input.account = {app_id,id};
         }
-        try { return await api[key].call(local, input); }
+        const invoke = retryRead => {
+            if (key !== 'listen') local.client = client(this, input, apiFailure,
+                key === 'authenticate' || key === 'identity', retryRead);
+            return api[key].call(local, input);
+        };
+        try { return await invoke(reads.has(key)); }
         catch (error) {
-            if (error instanceof CliError) return { fault: error.fault };
-            throw error;
+            if (!(error instanceof RetryRead)) throw error;
+            return invoke(false);
         }
     }]));
 })()
+
+export default connector(methods);

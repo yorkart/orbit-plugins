@@ -1,5 +1,5 @@
 {
-  "api": 2,
+  "api": 3,
   "id": "gitlab",
   "name": "GitLab",
   "description": "Follow merge requests, review code changes and reply in discussion threads.",
@@ -27,7 +27,7 @@
       }
     ]
   },
-  "version": "2.1.1",
+  "version": "3.0.0",
   "origin": "https://gitlab.com",
   "git": {
     "noun": "MR",
@@ -40,7 +40,6 @@
       "markdown-mentions",
       "separate-discussions"
     ],
-    "workbench": true,
-    "tokenHeader": "private-token"
+    "workbench": true
   }
 }
