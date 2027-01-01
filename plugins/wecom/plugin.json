@@ -2,7 +2,7 @@
   "api": 2,
   "id": "wecom-bot",
   "name": "WeCom Bot",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "origin": "https://qyapi.weixin.qq.com",
   "capabilities": [
     "message.send"
