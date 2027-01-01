@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: yorkart/orbit-sdk
-          ref: b8efec5560580b9c7eae030b61188420a103635a # Unified IM contract (orbit-sdk#3)
+          ref: 220ee7ecf00431847409370df89d17003873d474 # Unified IM contract (orbit-sdk#3)
           path: sdk-tools
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
