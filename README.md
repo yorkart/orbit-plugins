@@ -86,7 +86,7 @@ npm test
 
 Tests use local fixtures. Verify live permissions, rate limits and delivery before
 enabling production subscriptions. Every platform ships as its own archive.
-A release contains only the catalog, archives and checksums. No files need
+A release contains the catalog, archives, artwork notices and checksums. No files need
 to be copied into Server. For a change, increment the affected package version.
 Keep its capabilities, origin, Git review URL and authentication contract compatible.
 Use a new ID for a breaking change.
@@ -112,7 +112,15 @@ version. The build writes the following generated files under the ignored `dist/
 
 - `registry.json` lists metadata and a download URL, byte count and SHA-256 per plugin.
 - `<id>-<version>.orbit` contains the packaged manifest, backend and optional UI or skill.
-- `checksums.txt` covers all archives and the index.
+- `THIRD_PARTY_NOTICES.txt` credits the artwork shipped in the packages.
+- `checksums.txt` covers all archives, the index and the notices.
+
+Each official `plugin.json` declares a vector `icon`, an English `description` and
+a Simplified Chinese entry in `descriptionI18n`. The SDK copies this metadata into
+the archive and builds the index from the archive. The catalog needs no image host.
+Bump the package version when editing these fields. Deploy a Server that accepts the
+new metadata before promoting the index to `latest`. Older strict registry readers
+reject unknown fields.
 
 Local builds use relative URLs. Serve the files side by side or select the desired archives
 with the index for offline import. For a versioned build set `ORBIT_RELEASE` and

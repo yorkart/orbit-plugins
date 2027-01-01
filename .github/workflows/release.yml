@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: yorkart/orbit-sdk
-          ref: 71e0b4dc1408bf0b88c8aca70ebf53cd872f6ed9 # Git workbench (orbit-sdk#3)
+          ref: 25889ee4b07a921146c665b3db682381faa5607a # Catalog artwork and localized descriptions
           path: sdk-tools
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
@@ -79,6 +79,6 @@ jobs:
             echo "A newer commit is already on main. Skipping release."
             exit 0
           fi
-          gh release create "$tag" dist/*.orbit dist/registry.json dist/checksums.txt \
+          gh release create "$tag" dist/*.orbit dist/registry.json dist/checksums.txt dist/THIRD_PARTY_NOTICES.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
             --title "Orbit plugins $tag" --generate-notes
