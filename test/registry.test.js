@@ -13,7 +13,7 @@ const plugins = catalog.plugins.map(item => {
 });
 test('each installed connector is independently distributable with a stable upgrade contract', async () => {
   const { installationContract, upgradeIssue } = await import('@yorkart/orbit-sdk/lifecycle');
-  const expected = ['checksums.txt', 'registry.json', ...catalog.plugins.map(filename)];
+  const expected = ['checksums.txt', 'registry.json', 'THIRD_PARTY_NOTICES.txt', ...catalog.plugins.map(filename)];
   assert.deepEqual(readdirSync(new URL('../dist/', import.meta.url)).sort(), expected.sort());
   for (const { plugin, item } of plugins) {
     const contract = installationContract(plugin, item.distribution.sha256);
@@ -21,6 +21,25 @@ test('each installed connector is independently distributable with a stable upgr
     assert.equal(upgradeIssue(contract, { ...contract, archiveSha256: 'a'.repeat(64) }), 'version');
     assert.ok(!('handlers' in contract));
   }
+});
+test('every official package declares its own distinct artwork and localized catalog copy', () => {
+  const icons = new Set();
+  const folders = new URL('../plugins/', import.meta.url);
+  const sources = readdirSync(folders, { withFileTypes: true }).filter(dir => dir.isDirectory() && !dir.name.startsWith('.'));
+  assert.equal(plugins.length, sources.length);
+  for (const dir of sources) {
+    const manifest = JSON.parse(readFileSync(new URL(dir.name + '/plugin.json', folders)));
+    const { item, plugin } = plugins.find(row => row.plugin.id === manifest.id);
+    assert.ok(manifest.icon.paths.length);
+    assert.ok(manifest.description.trim());
+    assert.ok(manifest.descriptionI18n['zh-CN'].trim());
+    for (const key of ['icon', 'description', 'descriptionI18n', 'version']) {
+      assert.deepEqual(item[key], manifest[key]);
+      assert.deepEqual(plugin[key], manifest[key]);
+    }
+    icons.add(JSON.stringify(item.icon));
+  }
+  assert.equal(icons.size, plugins.length);
 });
 for (const { plugin, bytes, item } of plugins) {
   test(plugin.id + ' registry digest and entry points', async () => {
