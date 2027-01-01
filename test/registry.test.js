@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { decodeBundle, filename } from '@yorkart/orbit-sdk';
 import vm from 'node:vm';
@@ -10,6 +10,17 @@ const catalog = JSON.parse(read('registry.json'));
 const plugins = catalog.plugins.map(item => {
   const bytes = read(filename(item));
   return { plugin: decodeBundle(bytes), bytes, item };
+});
+test('each installed connector is independently distributable with a stable upgrade contract', async () => {
+  const { installationContract, upgradeIssue } = await import('@yorkart/orbit-sdk/lifecycle');
+  const expected = ['checksums.txt', 'registry.json', ...catalog.plugins.map(filename)];
+  assert.deepEqual(readdirSync(new URL('../dist/', import.meta.url)).sort(), expected.sort());
+  for (const { plugin, item } of plugins) {
+    const contract = installationContract(plugin, item.distribution.sha256);
+    assert.equal(upgradeIssue(contract, structuredClone(contract)), undefined);
+    assert.equal(upgradeIssue(contract, { ...contract, archiveSha256: 'a'.repeat(64) }), 'version');
+    assert.ok(!('handlers' in contract));
+  }
 });
 for (const { plugin, bytes, item } of plugins) {
   test(plugin.id + ' registry digest and entry points', async () => {

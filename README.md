@@ -8,9 +8,11 @@ Orbit authorizes calls, selects credentials and owns durable consumer offsets.
 
 ## Use
 
-Open **Settings → Plugins**. Refresh the official source, import selected .orbit archives with their matching registry.json or register an enterprise HTTPS source. Review the origin, permissions and digest before installing a package. Refreshing a catalog leaves installed versions in place. GitHub and GitLab updates use the official source. A local import skips identical preinstalled packages and rejects changes to their protected IDs.
-
-Restart Server after changing installed Git plugins. Create global accounts in **Settings → Plugins**. Choose a connection, repository scope and admission policy in each namespace under **Assistant → Subscriptions**. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
+Open **Settings → Plugins**. Refresh the official source, import selected .orbit archives with their matching registry.json or register an enterprise HTTPS source. Review the origin, permissions and digest before installing a package. Refreshing a catalog leaves installed versions in place. Every external package is installed explicitly. After a refresh, choose
+**Update** to switch an installed version. Install, update and uninstall take
+effect immediately. Remove account references and connections before uninstall.
+The publisher and compatibility contract remain bound to the ID.
+ Create global accounts in **Settings → Plugins**. Choose a connection, repository scope and admission policy in each namespace under **Assistant → Subscriptions**. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
 
 For message delivery, create or reuse connections in **Settings → Notifications** and select them for task completion or automation failure notifications.
 
@@ -83,9 +85,11 @@ npm test
 ```
 
 Tests use local fixtures. Verify live permissions, rate limits and delivery before
-enabling production subscriptions. The optional `dist/default-git.json`
-bootstrap file contains only GitHub and GitLab. IM changes ship exclusively
-through the package registry. Orbit releases are independent.
+enabling production subscriptions. Every platform ships as its own archive.
+A release contains only the catalog, archives and checksums. No files need
+to be copied into Server. For a change, increment the affected package version.
+Keep its capabilities, origin, Git review URL and authentication contract compatible.
+Use a new ID for a breaking change.
 
 The server invokes each handler with JSON. The local SDK provides `this.http`,
 `this.exec`, `this.storage` and `this.secrets`. The worker emits ordered events
@@ -130,4 +134,4 @@ and skips publication if `main` has advanced. It creates one GitHub Release and 
 
 Place the plugins you intend to distribute in your own project. For a compatible internal GitLab instance, copy the gitlab plugin directory into plugins/, assign a unique permanent ID, change the display name and HTTPS origin, update SKILL.md and rebuild. The default web origin matches the API origin. For GitHub-compatible services with a separate API host, set git.webOrigin as well. Adapt endpoint paths if the internal service uses an API prefix. The SDK provides both the ID and web origin to handlers as this.platform.
 
-Host the generated registry.json or provide your own index following the SDK schema. You can store archives separately and use any publishing pipeline. Keep all credentials in Orbit, outside the package. Reserve the IDs github and gitlab for the public platforms. Credentials belong to the global connection UUID. Namespaces retain independent subscription scopes and progress.
+Host the generated registry.json or provide your own index following the SDK schema. You can store archives separately and use any publishing pipeline. Keep all credentials in Orbit, outside the package. Use distinct IDs for forks to avoid conflicts with existing publisher bindings. Credentials belong to the global connection UUID. Namespaces retain independent subscription scopes and progress.

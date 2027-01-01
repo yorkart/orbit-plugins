@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: yorkart/orbit-sdk
-          ref: 8625af0aff8d93ae138780cca7e7b298b37c190d # IM sessions and package resources (orbit-sdk#3)
+          ref: 5ded62436f07313ce567d1f673e912e4898a3513 # Package lifecycle (orbit-sdk#3)
           path: sdk-tools
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
