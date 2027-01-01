@@ -35,7 +35,7 @@ function program(name, request) {
   return handlers;
 }
 
-test('Feishu history and live events normalize to the same message, isolating invalid rows', async () => {
+test('Feishu history normalizes messages and isolates invalid rows', async () => {
   const account = { id: JSON.stringify(['app','bot']) };
   const raw = { chat_id: 'room', message_id: 'one', create_time: '123', content: 'hello' };
   const api = program('feishu', async ({ path }) => {
@@ -48,9 +48,9 @@ test('Feishu history and live events normalize to the same message, isolating in
     ] } };
   });
   const page = await api.history({ chat: 'room', direct: false, account, cursor: 'a+b', start: 0, end: 1000 });
-  const event = await api.event({ account, value: { ...raw, chat_type: 'group', sender_id: 'user', sender_type: 'user' } });
   assert.equal(page.items.length, 3);
-  assert.deepEqual(page.items[0].event, event);
+  assert.deepEqual(structuredClone(page.items[0].event), { id:'one',chat:'room',sender:'user',text:'hello',time:123,
+    human:true,mentioned:false,direct:false,root:'',parent:'',thread:'' });
   assert.match(page.items[1].error, /crossed/);
   assert.equal(page.items[2].deleted, 'removed');
 });
@@ -80,11 +80,13 @@ test('WeChat accepts scanner context only and returns invalidation before an exp
 });
 
 test('Official archives expose only supported IM operations', async () => {
-  const { validateImProvider } = await import('@yorkart/orbit-sdk');
+  const { validateImProvider, imHandlers } = await import('@yorkart/orbit-sdk');
   for (const [id, item] of Object.entries(packages)) validateImProvider(item.capabilities, program(id));
   assert.deepEqual(packages.wechat.capabilities, ['message.send','session.refresh','auth.connect']);
   assert.deepEqual(packages.feishu.capabilities, ['message.send','message.listen','message.reply','message.react',
     'message.history','message.context','message.attachment','chat.list','chat.members','auth.connect']);
+  assert.deepEqual(Object.keys(runInNewContext('(' + packages.feishu.handlers + ')', {})).sort(),
+    [...new Set(packages.feishu.capabilities.flatMap(cap => imHandlers[cap]))].sort());
   const paths = [];
   const api = program('feishu', async ({path}) => {
     paths.push(path);

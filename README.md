@@ -71,9 +71,16 @@ required chat, message and member scopes.
 cache adapter stores expiring tenant tokens in memory per connection and
 credential. Identity checks always use fresh credentials. `WSClient` and
 `EventDispatcher` use a binary socket shim restricted to approved Feishu
-subdomains. The SDK handles framing, heartbeats and protocol acknowledgements.
-Connector owns reconnects. The plugin awaits the worker's journaled emit before
-acknowledging a live message. Each subscriber maintains its own progress.
+subdomains. If a ping receives no inbound frame for ten seconds, the listener
+exits so Connector can reconnect with backoff. The adapter evicts only the
+rejected token and retries a read once, including an attachment GET with
+a JSON error. It never automatically repeats a send, reply or reaction.
+
+Feishu uses the SDK message validator for both live and historical events.
+Text remains intact when an apparent image reference exceeds the ID or
+attachment count limit. Only standard IM operations are exposed. The
+plugin awaits the worker's journaled emit before acknowledging a live
+message. Each subscriber maintains its own progress.
 
 Upgrade Server to the bundled runtime first. Review `wss://*.feishu.cn` on
 the new archive. Upgrading the independently installed Feishu 3 plugin

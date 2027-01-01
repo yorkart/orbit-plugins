@@ -4,17 +4,26 @@ import { bind, receive } from './socket.js';
 const origin = 'https://open.feishu.cn';
 const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
 
-function options(host, { config, secret }, fail, fresh) {
+export class RetryRead extends Error {}
+
+function options(host, { config, secret }, fail, fresh, retryRead) {
+    let issued;
     const appId = config.app_id;
     const tokenKey = appId + '/tenantAccessToken';
     const cache = {
         async get(key) {
             if (fresh || key !== CTenantAccessToken) return;
             const item = await host.cache.get(tokenKey);
-            if (item?.expires > Date.now()) return item.token;
+            if (item?.expires > Date.now()) {
+                issued = item;
+                return item.token;
+            }
         },
         async set(key, token, expires) {
-            if (key === CTenantAccessToken && Number.isFinite(expires)) await host.cache.set(tokenKey, { token, expires });
+            if (key === CTenantAccessToken && Number.isFinite(expires)) {
+                issued = { token, expires };
+                await host.cache.set(tokenKey, issued);
+            }
             fresh = false;
         },
     };
@@ -31,16 +40,15 @@ function options(host, { config, secret }, fail, fresh) {
                 ...(authorization && { headers: { authorization } }),
                 ...(method.toUpperCase() === 'POST' && { body: data }),
             };
-            if (responseType === 'stream') {
-                const { bytes } = await host.http({ ...request, response: 'bytes' });
-                return { data: { readable: true, bytes }, headers: {} };
-            }
-            const result = await host.http({ ...request, response: 'json-status' });
+            const result = await host.http({ ...request, response: responseType === 'stream' ? 'bytes' : 'json-status' });
+            if ('bytes' in result) return { data: { readable: true, bytes: result.bytes }, headers: {} };
             const response = result.data;
-            if (response?.code !== 0 || result.status < 200 || result.status >= 300) {
-                // Invalidate a rejected token. Never replay a write here.
-                if ([99991661,99991663,99991668].includes(response?.code))
-                    await host.cache.delete(tokenKey);
+            if (responseType === 'stream' || response?.code !== 0 || result.status < 200 || result.status >= 300) {
+                if (authorization && (result.status === 401 || [99991661,99991663,99991668].includes(response?.code))) {
+                    // A late failure must not evict another invocation's refreshed token.
+                    if (issued) await host.cache.delete(tokenKey, issued);
+                    if (retryRead && request.method === 'GET') throw new RetryRead();
+                }
                 fail(request.method, route, response);
             }
             return response;
@@ -62,7 +70,7 @@ export async function listen(host, input, fail, onMessage) {
     let session;
     try {
         await new Promise((resolve, reject) => {
-            session = new WSClient({ ...options(host, input, fail), autoReconnect: false,
+            session = new WSClient({ ...options(host, input, fail), autoReconnect: false, wsConfig: { pingTimeout: 10 },
                 onReady: resolve, onError: () => reject(Error('Listener unavailable')) });
             session.start({ eventDispatcher }).catch(reject);
         });

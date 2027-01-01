@@ -1,3 +1,5 @@
+import { runInNewContext } from 'node:vm';
+import { isImEvent } from '@yorkart/orbit-sdk/im-events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -59,6 +61,7 @@ test('permission failures expose scoped guidance without upstream diagnostics', 
 const Frame = protobuf.parse('syntax="proto2";message H{required string key=1;required string value=2;} message F {required uint64 seqID=1;required uint64 logID=2;required int32 service=3;required int32 method=4;repeated H headers=5;optional bytes payload=8;}').root.lookupType('F');
 test('official WebSocket client sends ping, dispatches a real protobuf event and ACKs after emit, then exits for recovery', async () => {
   const events = [];
+  const pasted = 'img_' + 'a'.repeat(510);
   let closed = false;
   const endpoint = 'wss://msg-frontier.feishu.cn/ws?device_id=demo&service_id=7';
   const request = async (url, options) => {
@@ -77,7 +80,7 @@ test('official WebSocket client sends ping, dispatches a real protobuf event and
           return;
         }
         const payload = Buffer.from(JSON.stringify({schema:'2.0',header:{event_id:'evt1',event_type:'im.message.receive_v1',app_id},
-          event:{message:{message_id:'om_msg',chat_id:'oc_chat',content:'{"text":"@_bot hello"}',message_type:'text',chat_type:'group',
+          event:{message:{message_id:'om_msg',chat_id:'oc_chat',content:JSON.stringify({text:'@_bot hello ' + pasted}),message_type:'text',chat_type:'group',
             mentions:[{key:'@_bot',id:{open_id:'ou_bot'},name:'Bot'}],create_time:'1710000000000'},
           sender:{sender_id:{open_id:'ou_user'},sender_type:'user'}}}));
         const headers = Object.entries({type:'event',message_id:'evt1',sum:'1',seq:'0',trace_id:'demo'}).map(([key,value])=>({key,value}));
@@ -92,7 +95,9 @@ test('official WebSocket client sends ping, dispatches a real protobuf event and
     emit:async event => events.push(event.value) }), /Stream/);
   assert.equal(closed, true);
   assert.deepEqual(events[0], {type:'ready'});
-  assert.equal(events[1].message.text, '@Bot hello');
+  assert.ok(isImEvent(events[1]));
+  assert.equal(events[1].message.text, '@Bot hello ' + pasted);
+  assert.equal(events[1].message.images, undefined);
   assert.equal(events[1].message.mentioned, true);
   assert.equal(events[2], 200);
 });
@@ -125,4 +130,57 @@ test('a rejected token is evicted without automatically repeating a reply', asyn
   await invoke('chats',{account},runtime);
   assert.equal(grants,2);
   assert.equal(posts,1);
+});
+
+test('a silent open socket exits on the first missed pong and leaves reconnect to Connector', async () => {
+  let now = 0, opens = 0, pings = 0, ready = 0;
+  const handlers = runInNewContext('(' + plugin.handlers + ')', { Date: class extends Date { static now() { return now; } } });
+  handlers.http = async () => ({status:200,data:{code:0,data:{
+    URL:'wss://events.feishu.cn/ws?device_id=demo&service_id=7',
+    ClientConfig:{PingInterval:30,ReconnectInterval:1,ReconnectCount:0,ReconnectNonce:0},
+  }}});
+  handlers.emit = async event => { if (event.type === 'ready') ready++; };
+  handlers.socket = async request => {
+    if (request.action === 'open') opens++;
+    if (request.action === 'send') pings++;
+    if (request.action === 'read') {
+      now += request.timeout;
+      assert.ok(now < 30000, 'listener waited until the next ping');
+      return null;
+    }
+  };
+  await assert.rejects(handlers.listen({config,secret:'fixture',account}),/Listener disconnected/);
+  assert.deepEqual({now,opens,pings,ready},{now:10000,opens:1,pings:1,ready:1});
+});
+
+test('attachment reads evict rejected tokens and repeat once on either HTTP or API expiry', async () => {
+  const input = { messageId:'om_one',key:'img_one' };
+  for (const status of [401,200]) {
+    let grants = 0, reads = 0;
+    const runtime = {cache:new Map(), request:async (url,options) => {
+      if (url.includes('/tenant_access_token/'))
+        return Response.json({code:0,expire:7200,tenant_access_token:'token' + ++grants});
+      assert.equal(options.headers.get('authorization'), 'Bearer token' + grants);
+      reads++;
+      if (reads === 1) return Response.json({code:99991663},{status});
+      return new Response(Buffer.from('image'));
+    }};
+    assert.equal((await invoke('attachment',input,runtime)).bytes, 'aW1hZ2U=');
+    assert.equal((await invoke('attachment',input,runtime)).bytes, 'aW1hZ2U=');
+    assert.deepEqual({grants,reads},{grants:2,reads:3});
+  }
+});
+
+test('permanent attachment failures stop after one refresh and keep diagnostics private', async () => {
+  for (const code of [99991663,99991672]) {
+    let reads = 0;
+    const result = await invoke('attachment',{ messageId:'om_one',key:'img_one' },{request:async url => {
+      if (url.includes('/tenant_access_token/')) return Response.json({code:0,expire:7200,tenant_access_token:'token'});
+      reads++;
+      return Response.json({code,msg:'PRIVATE'},{status:403});
+    }});
+    assert.equal(result.fault.code,code);
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
+    assert.equal(reads,code === 99991663 ? 2 : 1);
+  }
 });

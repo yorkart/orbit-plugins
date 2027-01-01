@@ -1,4 +1,5 @@
-import { client, listen } from './client.js';
+import { isImMessage, maxImIdLength, maxImImages } from '@yorkart/orbit-sdk/im-events';
+import { client, listen, RetryRead } from './client.js';
 
 export default (() => {
     // Only permissions used by this adapter may appear in diagnostics. Never echo arbitrary provider fields.
@@ -62,7 +63,7 @@ export default (() => {
     class FeishuFormatError extends Error {
     }
     const field = (value, name)=>{
-        if (typeof value !== 'string' || !value || value.length > 512) throw new FeishuFormatError(`Invalid Feishu ${name}`);
+        if (typeof value !== 'string' || !value || value.length > maxImIdLength) throw new FeishuFormatError(`Invalid Feishu ${name}`);
         return value;
     };
     function messageResource(value, fallbackChat) {
@@ -71,11 +72,14 @@ export default (() => {
         return [
             fallbackChat ?? event.chat_id,
             event.message_id
-        ].filter((id)=>typeof id === 'string' && !!id).map((id)=>id.slice(0, 512)).join('/');
+        ].filter((id)=>typeof id === 'string' && !!id).map((id)=>id.slice(0, maxImIdLength)).join('/');
     }
     function images(text) {
         const keys = [...new Set(text.match(/\bimg_[a-zA-Z0-9_-]+\b/gu) ?? [])];
-        return keys.length ? { images: keys } : {};
+        // Plain text may contain strings resembling image keys. Preserve
+        // the text even when a candidate cannot be an attachment.
+        const images = keys.filter(key => key.length <= maxImIdLength).slice(0, maxImImages);
+        return images.length ? { images } : {};
     }
     // History and live payloads carry the same serialized IM content.
     function contentText(value) {
@@ -123,7 +127,7 @@ export default (() => {
         const time = /^\d+$/u.test(String(event.create_time)) ? Number(event.create_time) : Date.parse(String(event.create_time));
         if (!Number.isFinite(time) || Math.abs(time) > 8.64e15) throw new FeishuFormatError('Invalid Feishu message time');
         const text = mentions.reduce((text, mention)=>typeof mention.key === 'string' && mention.key && typeof mention.name === 'string' ? text.replaceAll(mention.key, `@${mention.name}`) : text, event.content);
-        return {
+        const result = {
             id,
             chat,
             sender,
@@ -137,6 +141,8 @@ export default (() => {
             root: typeof event.root_id === 'string' ? event.root_id : '',
             human: event.sender_type === 'user'
         };
+        if (!isImMessage(result)) throw new FeishuFormatError('Invalid Feishu message');
+        return result;
     }
     function eventFor(message, { chat, direct, thread }) {
         if (message.chat_id && message.chat_id !== chat) throw new Error('Feishu history crossed the requested chat');
@@ -365,10 +371,6 @@ export default (() => {
                 if (decoded) await this.emit({ type: 'message', message: decoded });
             });
         },
-        event ({ value, account }) {
-            try { return decodeMessage(value, account); }
-            catch (error) { if (error instanceof FeishuError) throw error; return { problem: error.message }; }
-        },
         async history ({ chat, direct, thread, start, end, cursor, account }) {
             const query = {
                 container_id_type: thread ? 'thread' : 'chat',
@@ -412,15 +414,6 @@ export default (() => {
                 cursor: data.page_token
             };
         },
-        cards ({ message, owner, deliveryId }) {
-            try {
-                return feishuCards(message, owner, deliveryId);
-            } catch (error) {
-                return {
-                    problem: error.message
-                };
-            }
-        },
         async send ({ message, deliveryId }) {
             const response = await this.client.application.application.get({
                 path: { app_id: 'me' }, params: { lang: 'zh_cn', user_id_type: 'open_id' },
@@ -432,12 +425,9 @@ export default (() => {
             if (typeof owner.owner_id !== 'string' || !/^ou_.+/.test(owner.owner_id)) return {
                 problem: "Feishu did not return a valid owner Open ID"
             };
-            const cards = this.cards({
-                message,
-                owner: owner.owner_id,
-                deliveryId
-            });
-            if (cards.problem) return cards;
+            let cards;
+            try { cards = feishuCards(message, owner.owner_id, deliveryId); }
+            catch (error) { return { problem: error.message }; }
             for (const [index, body] of cards.entries()){
                 if (index) await this.delay(250);
                 try { await this.client.im.message.create({ params: { receive_id_type: 'open_id' }, data: body }); }
@@ -551,18 +541,27 @@ export default (() => {
         }
     };
     // Only the public entry point translates sanitized failures to a result.
-    return Object.fromEntries(Object.keys(api).map(key => [key, async function (input) {
+    const reads = new Set(['attachment', 'chats', 'members', 'history', 'context']);
+    const operations = Object.keys(api).filter(key => !['deliver', 'page'].includes(key));
+    return Object.fromEntries(operations.map(key => [key, async function (input) {
         const local = Object.assign(Object.create(this), api);
         if (input?.account && input.config) {
             const [app_id,id] = JSON.parse(input.account.id);
             if (app_id !== input.config.app_id) throw Error();
             input.account = {app_id,id};
         }
-        if (input?.config && !['listen','event','cards'].includes(key)) {
-            local.client = client(this, input, apiFailure, key === 'authenticate' || key === 'identity');
-        }
-        try { return await api[key].call(local, input); }
-        catch (error) {
+        const invoke = retryRead => {
+            if (key !== 'listen') local.client = client(this, input, apiFailure,
+                key === 'authenticate' || key === 'identity', retryRead);
+            return api[key].call(local, input);
+        };
+        try {
+            try { return await invoke(reads.has(key)); }
+            catch (error) {
+                if (!(error instanceof RetryRead)) throw error;
+                return await invoke(false);
+            }
+        } catch (error) {
             if (error instanceof FeishuError) return { fault: error.fault };
             throw error;
         }
