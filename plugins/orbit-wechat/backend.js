@@ -1,4 +1,5 @@
-(() => {
+import { connector } from '../../shared/connector.js';
+const methods = (() => {
   const base_info = { channel_version: '2.4.9', bot_agent: 'Orbit/0.1.0' };
   function truncate(value, maximum) {
     const characters = [...value]; return characters.length <= maximum ? value : maximum === 0 ? '' : `${characters.slice(0, maximum - 1).join('')}…`;
@@ -93,7 +94,7 @@
       await this.secrets.compareExchange('context',context,null);
       return deliver(null);
     },
-    async request({ path, body }, token) {
+    async ilink({ path, body }, token) {
       const headers = { 'iLink-App-Id': 'bot', 'iLink-App-ClientVersion': '132105' };
       if (token) headers.authorization = 'Bearer ' + token;
       if (body) {
@@ -105,13 +106,13 @@
       return result;
     },
     async start({ previous }) {
-      const data = await this.request({ path: '/ilink/bot/get_bot_qrcode?bot_type=3', body: { local_token_list: previous ? [previous] : [] } });
+      const data = await this.ilink({ path: '/ilink/bot/get_bot_qrcode?bot_type=3', body: { local_token_list: previous ? [previous] : [] } });
       return { qrcode: data.qrcode, qrcode_img_content: data.qrcode_img_content };
     },
     async poll({ qrcode, code, previous }) {
       const path = '/ilink/bot/get_qrcode_status?qrcode=' + encodeURIComponent(qrcode) +
         (code === undefined ? '' : '&verify_code=' + encodeURIComponent(code));
-      const data = await this.request({ path });
+      const data = await this.ilink({ path });
       const status = data.status;
       if (typeof status !== 'string') return { problem: "WeChat did not return scan status" };
       const messages = {
@@ -145,7 +146,7 @@
         bot_token: data.bot_token, base_url: typeof data.baseurl === 'string' ? data.baseurl : undefined } };
     },
     async receive({ cursor, user, token }) {
-      const data = await this.request({ path: '/ilink/bot/getupdates', body: { get_updates_buf: cursor, base_info } }, token);
+      const data = await this.ilink({ path: '/ilink/bot/getupdates', body: { get_updates_buf: cursor, base_info } }, token);
       const error = failure(data);
       if (error) return error;
       let context;
@@ -159,9 +160,11 @@
       const text = messageText(message, 4000);
       const msg = { from_user_id: '', to_user_id: user, client_id: deliveryId, message_type: 2, message_state: 2,
         item_list: [{ type: 1, text_item: { text } }], ...(context === null ? {} : { context_token: context }) };
-      const data = await this.request({ path: '/ilink/bot/sendmessage', body: { msg, base_info } }, token);
+      const data = await this.ilink({ path: '/ilink/bot/sendmessage', body: { msg, base_info } }, token);
       if (context !== null && stale(data)) return { retryWithoutContext: true };
       return failure(data) ?? true;
     },
   };
 })()
+
+export default connector(methods);

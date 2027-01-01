@@ -1,5 +1,5 @@
 {
-  "api": 2,
+  "api": 3,
   "id": "github",
   "name": "GitHub",
   "description": "Track issues and pull requests, review diffs and reply to comments.",
@@ -15,7 +15,7 @@
       }
     ]
   },
-  "version": "2.1.1",
+  "version": "3.0.0",
   "origin": "https://api.github.com",
   "git": {
     "webOrigin": "https://github.com",

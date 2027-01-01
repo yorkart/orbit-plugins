@@ -1,4 +1,5 @@
-(() => {
+import { connector } from '../../shared/connector.js';
+const methods = (() => {
 const encodedPath = value => value.split('/').map(encodeURIComponent).join('/');
 const user = value => ({ id: String(value?.id ?? ''), username: value?.login ?? '', display_name: value?.name || value?.login || '' });
 const summary = pr => ({ number: pr.number, status: pr.merged_at ? 'merged' : pr.state, draft: pr.draft ?? false,
@@ -311,3 +312,5 @@ return ({
   }
 });
 })()
+
+export default connector(methods);

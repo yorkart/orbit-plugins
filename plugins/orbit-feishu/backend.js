@@ -1,7 +1,8 @@
+import { connector } from '../../shared/connector.js';
 import { isImMessage, maxImIdLength, maxImImages } from '@yorkart/orbit-sdk/im-events';
 import { client, listen, RetryRead } from './client.js';
 
-export default (() => {
+const methods = (() => {
     // Only permissions used by this adapter may appear in diagnostics. Never echo arbitrary provider fields.
     const diagnosticScopes = new Set(['im:chat', 'im:chat:read', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read',
       'im:message', 'im:message:readonly', 'im:message:send_as_bot', 'im:message:send', 'im:message.reactions:write_only', 'im:message.history:readonly',
@@ -567,3 +568,5 @@ export default (() => {
         }
     }]));
 })()
+
+export default connector(methods);

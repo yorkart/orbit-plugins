@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { runInNewContext } from 'node:vm';
+import { load } from './load.js';
 
 import { decodeBundle, filename } from '@yorkart/orbit-sdk';
 
@@ -9,11 +9,11 @@ const read = file => readFileSync(new URL('../dist/' + file, import.meta.url));
 const packages = Object.fromEntries(JSON.parse(read('registry.json')).plugins
   .filter(item => item.id.startsWith('orbit-'))
   .map(item => [item.id.slice(6), decodeBundle(read(filename(item)))]));
-function program(name, request) {
+async function program(name, request) {
   const plugin = packages[name];
-  assert.equal(plugin.api, 2);
+  assert.equal(plugin.api, 3);
   assert.equal(plugin.id, 'orbit-' + name);
-  const handlers = runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
+  const handlers = await load(plugin);
   const files = () => {
     const data = new Map();
     return { get: async k => data.get(k) ?? null, set: async (k,v) => data.set(k,v), delete: async k => data.delete(k),
@@ -38,7 +38,7 @@ function program(name, request) {
 test('Feishu history normalizes messages and isolates invalid rows', async () => {
   const account = { id: JSON.stringify(['app','bot']) };
   const raw = { chat_id: 'room', message_id: 'one', create_time: '123', content: 'hello' };
-  const api = program('feishu', async ({ path }) => {
+  const api = await program('feishu', async ({ path }) => {
     assert.equal(new URL(path, 'https://example.org').searchParams.get('page_token'), 'a+b');
     return { data: { items: [
       { ...raw, message_id: 'self', sender: { open_bot_id: 'bot' } },
@@ -57,7 +57,7 @@ test('Feishu history normalizes messages and isolates invalid rows', async () =>
 
 test('WeChat accepts scanner context only and returns invalidation before an explicit stale retry', async () => {
   const operations = [];
-  const api = program('wechat', async operation => {
+  const api = await program('wechat', async operation => {
     operations.push(structuredClone(operation));
     if (operation.path?.endsWith('getupdates')) return { get_updates_buf: 'next', msgs: [
       { from_user_id: 'user', message_type: 1, context_token: 'ok' },
@@ -81,14 +81,14 @@ test('WeChat accepts scanner context only and returns invalidation before an exp
 
 test('Official archives expose only supported IM operations', async () => {
   const { validateImProvider, imHandlers } = await import('@yorkart/orbit-sdk');
-  for (const [id, item] of Object.entries(packages)) validateImProvider(item.capabilities, program(id));
+  for (const [id, item] of Object.entries(packages)) validateImProvider(item.capabilities, await program(id));
   assert.deepEqual(packages.wechat.capabilities, ['message.send','session.refresh','auth.connect']);
   assert.deepEqual(packages.feishu.capabilities, ['message.send','message.listen','message.reply','message.react',
     'message.history','message.context','message.attachment','chat.list','chat.members','auth.connect']);
-  assert.deepEqual(Object.keys(runInNewContext('(' + packages.feishu.handlers + ')', {})).sort(),
+  assert.deepEqual(Object.keys(await load(packages.feishu)).filter(key=>key !== 'platform').sort(),
     [...new Set(packages.feishu.capabilities.flatMap(cap => imHandlers[cap]))].sort());
   const paths = [];
-  const api = program('feishu', async ({path}) => {
+  const api = await program('feishu', async ({path}) => {
     paths.push(path);
     return {data:{ chat_id:'room', thread_id:'topic', secret:'private' }};
   });
@@ -101,7 +101,7 @@ test('Official archives expose only supported IM operations', async () => {
 });
 
 test('Feishu maps context and attachment references before crossing the provider boundary', async () => {
-  const api = program('feishu', async () => ({ data: { items: [{
+  const api = await program('feishu', async () => ({ data: { items: [{
     message_id:'om_a', chat_id:'oc_team', body:{content:'{"text":"img_file"}'}, sender:{id:'ou_a',sender_type:'user'},
     create_time:'123', private_field:'hidden',
   }] } }));
@@ -112,7 +112,7 @@ test('Feishu maps context and attachment references before crossing the provider
 });
 
 test('WeChat restores only the existing scanner and account during QR verification', async () => {
-  const api = program('wechat', async () => ({status:'binded_redirect', ilink_bot_id:'bot', ilink_user_id:'u'}));
+  const api = await program('wechat', async () => ({status:'binded_redirect', ilink_bot_id:'bot', ilink_user_id:'u'}));
   const poll = previous => api.poll({qrcode:'test', previous});
   assert.ok((await poll()).problem);
   assert.ok((await poll({account:'bot',user:'other'})).problem);
@@ -122,7 +122,7 @@ test('WeChat restores only the existing scanner and account during QR verificati
 
 test('authentication keeps scanner state private, supports a challenge and rejects foreign redirects', async () => {
   let data = {qrcode:'opaque',qrcode_img_content:'display'};
-  const api = program('wechat',async () => data);
+  const api = await program('wechat',async () => data);
   const pending = await api.authenticate({});
   assert.equal(pending.prompt.qr,'display');
   assert.ok(!JSON.stringify(pending.prompt).includes('opaque'));
@@ -133,13 +133,13 @@ test('authentication keeps scanner state private, supports a challenge and rejec
   data = {status:'confirmed',ilink_bot_id:'a',ilink_user_id:'u',bot_token:'private'};
   const verified = await api.authenticate({...pending,answer:'123'});
   assert.equal(verified.state,'verified');
-  assert.equal(api.identity({secret:verified.credential}).id,verified.account.id);
+  assert.equal((await api.identity({secret:verified.credential})).id,verified.account.id);
   assert.ok(!JSON.stringify(verified.account).includes('private'));
 });
 
 test('a late stale send cannot invalidate a newer private context', async () => {
   let count = 0;
-  const api = program('wechat', async ({body}) => {
+  const api = await program('wechat', async ({body}) => {
     assert.equal(body.msg.client_id,'fixed');
     if (++count === 1) {
       await api.secrets.set('context','new');

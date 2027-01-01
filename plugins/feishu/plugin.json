@@ -1,5 +1,5 @@
 {
-  "api": 2,
+  "api": 3,
   "id": "feishu-bot",
   "name": "Feishu Bot",
   "description": "Send notifications to a selected Feishu chat using an app bot.",
@@ -31,7 +31,7 @@
       }
     ]
   },
-  "version": "2.0.2",
+  "version": "3.0.0",
   "origin": "https://open.feishu.cn",
   "capabilities": [
     "message.send"

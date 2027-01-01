@@ -1,4 +1,4 @@
-import { runInNewContext } from 'node:vm';
+import { load } from './load.js';
 import { isImEvent } from '@yorkart/orbit-sdk/im-events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -6,18 +6,19 @@ import { readFileSync } from 'node:fs';
 import protobuf from 'protobufjs';
 import { decodeBundle } from '@yorkart/orbit-sdk';
 
-const { compile, run } = await import(new URL('./engine.mjs', import.meta.resolve('@yorkart/orbit-sdk/runner')));
+import { WebSocketServer } from 'ws';
+import { once } from 'node:events';
 const plugin = decodeBundle(readFileSync('dist/orbit-feishu-4.0.0.orbit'));
-const program = compile(plugin.handlers);
+const program = await load(plugin);
 const app_id = 'cli_abcdef0011223344';
 const config = { app_id };
 const account = { id: JSON.stringify([app_id,'ou_bot']) };
-const policy = { ...plugin.resources, origin: plugin.origin, storage: true };
-const invoke = (name, input, runtime) => run(program, name, { config, secret: 'PRIVATE', ...input },
-  { signal: AbortSignal.timeout(3000), policy, ...runtime });
+const invoke = (name, input, runtime) => program[name].call(Object.assign(Object.create(program), {
+  signal: AbortSignal.timeout(4000), cache: new Map(), ...runtime, emit: value => runtime.emit({kind:'event',value}),
+}), { config, secret:'PRIVATE', ...input });
 
 test('packaged SDK verifies bot credentials, refreshes expired tokens, isolates workers and reads binary images', async () => {
-  assert.deepEqual(plugin.resources, { socketDomains: ['feishu.cn'] });
+  assert.equal(plugin.resources, undefined);
   assert.equal(plugin.permissions, undefined);
   let grants = 0;
   const runtime = { cache: new Map(), async request(url, options) {
@@ -59,24 +60,24 @@ test('permission failures expose scoped guidance without upstream diagnostics', 
 });
 
 const Frame = protobuf.parse('syntax="proto2";message H{required string key=1;required string value=2;} message F {required uint64 seqID=1;required uint64 logID=2;required int32 service=3;required int32 method=4;repeated H headers=5;optional bytes payload=8;}').root.lookupType('F');
-test('official WebSocket client sends ping, dispatches a real protobuf event and ACKs after emit, then exits for recovery', async () => {
+test('official WebSocket client sends ping, dispatches a real protobuf event and ACKs after emit, then exits for recovery', async t => {
   const events = [];
   const pasted = 'img_' + 'a'.repeat(510);
-  let closed = false;
-  const endpoint = 'wss://msg-frontier.feishu.cn/ws?device_id=demo&service_id=7';
+  const server = new WebSocketServer({host:'127.0.0.1', port:0});
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const endpoint = 'ws://127.0.0.1:' + server.address().port + '/ws?device_id=demo&service_id=7';
   const request = async (url, options) => {
     assert.equal(new URL(url).pathname, '/callback/ws/endpoint');
     assert.equal(JSON.parse(options.body).AppID, app_id);
     return Response.json({code:0,data:{URL:endpoint,ClientConfig:{PingInterval:30,ReconnectInterval:1,ReconnectCount:0,ReconnectNonce:0}}});
   };
-  function connect(url) {
-    assert.equal(url, endpoint);
-    const socket = { readyState:1, bufferedAmount:0, close() { closed = true; },
-      send(bytes) {
+  server.on('connection', socket => {
+    socket.on('message', bytes => {
         const frame = Frame.decode(bytes);
         if (frame.method === 1) {
           events.push(JSON.parse(Buffer.from(frame.payload).toString()).code);
-          socket.onclose();
+          socket.close();
           return;
         }
         const payload = Buffer.from(JSON.stringify({schema:'2.0',header:{event_id:'evt1',event_type:'im.message.receive_v1',app_id},
@@ -85,15 +86,11 @@ test('official WebSocket client sends ping, dispatches a real protobuf event and
           sender:{sender_id:{open_id:'ou_user'},sender_type:'user'}}}));
         const headers = Object.entries({type:'event',message_id:'evt1',sum:'1',seq:'0',trace_id:'demo'}).map(([key,value])=>({key,value}));
         const packet = Frame.encode({seqID:1,logID:1,service:7,method:1,headers,payload}).finish();
-        socket.onmessage({data:Uint8Array.from(packet).buffer});
-      },
-    };
-    queueMicrotask(() => socket.onopen());
-    return socket;
-  }
-  await assert.rejects(invoke('listen', {account}, { policy:{...policy,stream:true,events:true}, request, connect,
-    emit:async event => events.push(event.value) }), /Stream/);
-  assert.equal(closed, true);
+        socket.send(packet);
+    });
+  });
+  await assert.rejects(invoke('listen', {account}, { request,
+    emit:async event => events.push(event.value) }), /disconnected/);
   assert.deepEqual(events[0], {type:'ready'});
   assert.ok(isImEvent(events[1]));
   assert.equal(events[1].message.text, '@Bot hello ' + pasted);
@@ -132,25 +129,18 @@ test('a rejected token is evicted without automatically repeating a reply', asyn
   assert.equal(posts,1);
 });
 
-test('a silent open socket exits on the first missed pong and leaves reconnect to Connector', async () => {
-  let now = 0, opens = 0, pings = 0, ready = 0;
-  const handlers = runInNewContext('(' + plugin.handlers + ')', { Date: class extends Date { static now() { return now; } } });
-  handlers.http = async () => ({status:200,data:{code:0,data:{
-    URL:'wss://events.feishu.cn/ws?device_id=demo&service_id=7',
-    ClientConfig:{PingInterval:30,ReconnectInterval:1,ReconnectCount:0,ReconnectNonce:0},
+test('the SDK closes a silent socket after one missed heartbeat without reconnecting', async t => {
+  const server = new WebSocketServer({host:'127.0.0.1', port:0});
+  t.after(() => server.close());
+  await once(server, 'listening');
+  let opens = 0, pings = 0;
+  server.on('connection', socket => { opens++; socket.on('message',()=>pings++); });
+  const URL = 'ws://127.0.0.1:' + server.address().port + '/ws?device_id=demo&service_id=7';
+  const request = async () => Response.json({code:0,data:{URL,ClientConfig:{
+    PingInterval:30,ReconnectInterval:1,ReconnectCount:0,ReconnectNonce:0,
   }}});
-  handlers.emit = async event => { if (event.type === 'ready') ready++; };
-  handlers.socket = async request => {
-    if (request.action === 'open') opens++;
-    if (request.action === 'send') pings++;
-    if (request.action === 'read') {
-      now += request.timeout;
-      assert.ok(now < 30000, 'listener waited until the next ping');
-      return null;
-    }
-  };
-  await assert.rejects(handlers.listen({config,secret:'fixture',account}),/Listener disconnected/);
-  assert.deepEqual({now,opens,pings,ready},{now:10000,opens:1,pings:1,ready:1});
+  await assert.rejects(invoke('listen',{account},{request,signal:AbortSignal.timeout(16000),emit:async()=>{}}),/disconnected/);
+  assert.deepEqual({opens,pings},{opens:1,pings:1});
 });
 
 test('attachment reads evict rejected tokens and repeat once on either HTTP or API expiry', async () => {
@@ -183,4 +173,19 @@ test('permanent attachment failures stop after one refresh and keep diagnostics 
     assert.doesNotMatch(JSON.stringify(result),/PRIVATE/);
     assert.equal(reads,code === 99991663 ? 2 : 1);
   }
+});
+
+test('native token cache rotates on credential change and cannot revive a previous generation', async () => {
+  let grants = 0;
+  const runtime = {cache:undefined, request:async (url,options) => {
+    if (url.includes('/tenant_access_token/')) {
+      const key = JSON.parse(options.body).app_secret;
+      return Response.json({code:0,expire:7200,tenant_access_token:key + ++grants});
+    }
+    assert.equal(options.headers.get('authorization'), 'Bearer ' + current + grants);
+    return Response.json({code:0,data:{items:[]}});
+  }};
+  let current;
+  for (current of ['one','one','two','one']) await invoke('chats', {account,secret:current}, runtime);
+  assert.equal(grants, 3);
 });

@@ -1,5 +1,14 @@
 import { Client, CTenantAccessToken, EventDispatcher, WSClient } from '@larksuiteoapi/node-sdk';
-import { bind, receive } from './socket.js';
+import { createHash } from 'node:crypto';
+
+// Module lifetime is one worker. Rotate the entire map before a new credential
+// is used so a late response from a retired call cannot repopulate it.
+let generation, tokens;
+function tokenCache(app, secret) {
+    const key = createHash('sha256').update(JSON.stringify([app, secret])).digest('hex');
+    if (key !== generation) { generation = key; tokens = new Map(); }
+    return tokens;
+}
 
 const origin = 'https://open.feishu.cn';
 const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
@@ -10,10 +19,11 @@ function options(host, { config, secret }, fail, fresh, retryRead) {
     let issued;
     const appId = config.app_id;
     const tokenKey = appId + '/tenantAccessToken';
+    const store = host.cache ?? tokenCache(appId, secret);
     const cache = {
         async get(key) {
             if (fresh || key !== CTenantAccessToken) return;
-            const item = await host.cache.get(tokenKey);
+            const item = await store.get(tokenKey);
             if (item?.expires > Date.now()) {
                 issued = item;
                 return item.token;
@@ -22,7 +32,7 @@ function options(host, { config, secret }, fail, fresh, retryRead) {
         async set(key, token, expires) {
             if (key === CTenantAccessToken && Number.isFinite(expires)) {
                 issued = { token, expires };
-                await host.cache.set(tokenKey, issued);
+                await store.set(tokenKey, issued);
             }
             fresh = false;
         },
@@ -46,7 +56,7 @@ function options(host, { config, secret }, fail, fresh, retryRead) {
             if (responseType === 'stream' || response?.code !== 0 || result.status < 200 || result.status >= 300) {
                 if (authorization && (result.status === 401 || [99991661,99991663,99991668].includes(response?.code))) {
                     // A late failure must not evict another invocation's refreshed token.
-                    if (issued) await host.cache.delete(tokenKey, issued);
+                    if (issued && store.get(tokenKey) === issued) store.delete(tokenKey);
                     if (retryRead && request.method === 'GET') throw new RetryRead();
                 }
                 fail(request.method, route, response);
@@ -60,23 +70,41 @@ function options(host, { config, secret }, fail, fresh, retryRead) {
 export function client(...args) { return new Client(options(...args)); }
 
 export async function listen(host, input, fail, onMessage) {
-    bind(host);
+    const { signal } = host;
+    signal.throwIfAborted();
+    const ready = Promise.withResolvers();
+    const ended = Promise.withResolvers();
+    const disconnect = () => ended.reject(Error('Listener disconnected'));
     const eventDispatcher = new EventDispatcher({ logger }).register({
         'im.message.receive_v1': async event => {
             if (event.app_id !== input.config.app_id) return;
-            await onMessage(event);
+            try {
+                await ready.promise;
+                signal.throwIfAborted();
+                await onMessage(event);
+            } catch (error) {
+                disconnect();
+                throw error;
+            }
         },
     });
-    let session;
+    const session = new WSClient({ ...options(host, input, fail), autoReconnect: false,
+        wsConfig: { pingTimeout: 10 },
+        onReady() { host.emit({ type: 'ready' }).then(ready.resolve, ready.reject); },
+        onError: disconnect });
+    const abort = () => ended.reject(signal.reason);
+    signal.addEventListener('abort', abort, {once:true});
+    let timer;
     try {
-        await new Promise((resolve, reject) => {
-            session = new WSClient({ ...options(host, input, fail), autoReconnect: false, wsConfig: { pingTimeout: 10 },
-                onReady: resolve, onError: () => reject(Error('Listener unavailable')) });
-            session.start({ eventDispatcher }).catch(reject);
-        });
-        await host.emit({ type: 'ready' });
-        await receive();
+        session.start({ eventDispatcher }).catch(disconnect);
+        await Promise.race([ready.promise, ended.promise]);
+        timer = setInterval(() => {
+            if (session.getConnectionStatus().state !== 'connected') disconnect();
+        }, 250);
+        await ended.promise;
     } finally {
-        session?.close({ force: true });
+        clearInterval(timer);
+        signal.removeEventListener('abort', abort);
+        session.close({ force: true });
     }
 }

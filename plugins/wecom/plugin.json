@@ -1,5 +1,5 @@
 {
-  "api": 2,
+  "api": 3,
   "id": "wecom-bot",
   "name": "WeCom Bot",
   "description": "Deliver notifications to a WeCom group using its bot webhook.",
@@ -15,7 +15,7 @@
       }
     ]
   },
-  "version": "2.0.2",
+  "version": "3.0.0",
   "origin": "https://qyapi.weixin.qq.com",
   "capabilities": [
     "message.send"

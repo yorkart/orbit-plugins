@@ -3,14 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "validate": "orbit-plugin validate plugins",
+    "validate": "node scripts/bundle.js",
     "build": "node scripts/release.js",
     "test": "node --test test/*.test.js"
   },
   "devDependencies": {
     "@larksuiteoapi/node-sdk": "1.79.0",
-    "buffer": "6.0.3",
+    "@yorkart/orbit-sdk": "https://codeload.github.com/yorkart/orbit-sdk/tar.gz/724ddbaf2e9dff445f4880ee267efad23d14312e",
+    "esbuild": "0.25.12",
     "protobufjs": "7.6.6",
-    "querystring-es3": "0.2.1"
+    "ws": "8.23.4"
   }
 }

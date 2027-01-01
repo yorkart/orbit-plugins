@@ -1,3 +1,4 @@
+import { bundle } from './bundle.js';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -9,7 +10,7 @@ const run = (...args) => execFileSync('orbit-plugin', args, { stdio: 'inherit' }
 mkdirSync('dist', { recursive: true });
 const staging = mkdtempSync(join('dist', '.build-'));
 try {
-  run('build', 'plugins', '--out', staging);
+  await bundle(staging);
   run('registry', staging, '--name', 'Orbit Official Plugins', '--version', version, ...(base ? ['--base-url', base] : []));
   const notices = readFileSync('THIRD_PARTY_NOTICES.txt');
   writeFileSync(join(staging, 'THIRD_PARTY_NOTICES.txt'), notices);
