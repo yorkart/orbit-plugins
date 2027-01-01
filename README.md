@@ -1,11 +1,10 @@
 # Orbit plugins
 
 This repository maintains the Orbit Plugin API v2 implementations.
-`plugins/` builds installable GitHub, GitLab, Feishu Bot and WeCom Bot packages.
-`providers/` supplies the pinned Feishu application and personal WeChat programs.
-The SDK performs network and command I/O in a dedicated worker per connection.
-The distribution manifest grants the pinned Feishu program its isolated CLI profile. The server
-authorizes calls, selects credentials and owns durable consumer offsets.
+The registry publishes six independent packages from `plugins/`, including
+the Feishu application, personal WeChat, Feishu Bot, WeCom Bot, GitHub and GitLab.
+The SDK performs network and command I/O in a worker per connection.
+Orbit authorizes calls, selects credentials and owns durable consumer offsets.
 
 ## Use
 
@@ -17,15 +16,12 @@ For message delivery, create or reuse connections in **Settings → Notification
 
 ## IM operations
 
-The provider manifests declare the public operations that Orbit can call.
-The snapshot build validates every declared operation and authentication
+The package tests validate every declared operation and authentication
 handler against the SDK map. Both programs implement the SDK's authentication contract.
 Feishu verifies the application, sets up its private tool profile and checks
 the bot identity. WeChat verifies the account and scanner during restoration.
 An opaque continuation carries pending scan state. Only the prompt reaches
-the plugin settings frame. Add a provider directory with a manifest, handlers
-and settings HTML to the distribution build. Ordinary IM plugins can use
-the same operations in registry packages without any host tool privileges.
+the plugin settings frame. All IM packages use the same settings bridge.
 
 | Program | Notifications | Subscriptions | Other operations |
 | --- | --- | --- | --- |
@@ -56,12 +52,24 @@ and cursors in `this.storage`. Only `message.listen` produces subscription event
 Check a notification with `orbit.testDelivery()` and record a user response
 using `orbit.receipt(testId, received)`.
 
-A reviewed distribution program may additionally declare an installer and
-profile environment or restricted HTTPS subdomains and headers in `policy`.
-The build discovers each directory in `providers/` and embeds the SDK bridge.
-Registry metadata cannot grant these privileges. Previous app and scanner
-bindings are discarded on upgrade. Create new connections and explicitly
-select each notification destination and subscription.
+## Official IM packages and CLI upgrades
+
+Install `orbit-feishu` or `orbit-wechat` from the official HTTPS source.
+Review the package digest and requested resources. Private registries and local
+archives cannot request these privileges. Previous built-in IM bindings are
+discarded. Create new connections and explicitly select each destination
+and subscription. Webhook packages remain separate choices.
+
+The Feishu plugin owns the installation recipe in `plugins/orbit-feishu/plugin.json`.
+To upgrade, obtain the reviewed upstream `checksums.txt` and matching seven
+release archives in one directory. Run `python3 scripts/pin-cli.py VERSION DIR`,
+review the URLs, archive hashes and executable hashes, bump the plugin version
+and publish the registry. The script reads archives locally without executing them.
+Normal plugin builds and installs require no Python or npm install scripts.
+The SDK installs the appropriate binary at package activation. Connections
+share this immutable version and use separate UUID-scoped profiles. An upgrade
+requires fresh approval and a successful integrity check before switching.
+The WeChat package only requests HTTPS subdomains and additional headers.
 
 ## Build
 
@@ -75,13 +83,9 @@ npm test
 ```
 
 Tests use local fixtures. Verify live permissions, rate limits and delivery before
-enabling production subscriptions. After a successful build, copy both
-`dist/default-git.json` and `dist/providers.json` to Orbit's
-`server/backend/src/modules/plugins/` directory. The snapshot script verifies
-Git archive checksums and builds the pinned provider table from this checkout.
-Review the generated programs and the SDK runner together. Copy `runner.mjs`,
-`engine.mjs`, `command.mjs`, `storage.mjs` and `im.json` from the matching SDK release
-into the same server directory. A registry entry cannot replace a pinned program.
+enabling production subscriptions. The optional `dist/default-git.json`
+bootstrap file contains only GitHub and GitLab. IM changes ship exclusively
+through the package registry. Orbit releases are independent.
 
 The server invokes each handler with JSON. The local SDK provides `this.http`,
 `this.exec`, `this.storage` and `this.secrets`. The worker emits ordered events
@@ -111,7 +115,7 @@ with the index for offline import. For a versioned build set `ORBIT_RELEASE` and
 `ORBIT_BASE_URL` before running build and test.
 
 The build workflow packs the SDK from a pinned commit of `yorkart/orbit-sdk`.
-Update the pin and the Server snapshots together when changing the contract.
+Update the pin when changing the SDK contract.
 Pull requests and pushes to `main` validate, test and upload the `orbit-plugins`
 workflow artifact with read-only permissions. They leave the official registry unchanged.
 Manual runs also build only by default.

@@ -3,12 +3,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 
-const snapshots = JSON.parse(readFileSync(new URL('../dist/providers.json', import.meta.url)));
+import { decodeBundle, filename } from '@yorkart/orbit-sdk';
+
+const read = file => readFileSync(new URL('../dist/' + file, import.meta.url));
+const packages = Object.fromEntries(JSON.parse(read('registry.json')).plugins
+  .filter(item => item.id.startsWith('orbit-'))
+  .map(item => [item.id.slice(6), decodeBundle(read(filename(item)))]));
 function program(name, request) {
-  const snapshot = snapshots[name];
-  assert.equal(snapshot.api, 2);
-  assert.equal(snapshot.id, 'builtin.' + name);
-  const handlers = runInNewContext('(' + snapshot.handlers + ')', {}, { timeout: 1000 });
+  const plugin = packages[name];
+  assert.equal(plugin.api, 2);
+  assert.equal(plugin.id, 'orbit-' + name);
+  const handlers = runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
   const files = () => {
     const data = new Map();
     return { get: async k => data.get(k) ?? null, set: async (k,v) => data.set(k,v), delete: async k => data.delete(k),
@@ -69,11 +74,11 @@ test('WeChat accepts scanner context only and returns invalidation before an exp
   assert.equal(operations[2].body.msg.context_token, undefined);
 });
 
-test('Bundled manifests expose only supported IM operations', async () => {
+test('Official archives expose only supported IM operations', async () => {
   const { validateImProvider } = await import('@yorkart/orbit-sdk');
-  for (const [id, item] of Object.entries(snapshots)) validateImProvider(item.capabilities, program(id));
-  assert.deepEqual(snapshots.wechat.capabilities, ['message.send','session.refresh','auth.connect']);
-  assert.deepEqual(snapshots.feishu.capabilities, ['message.send','message.listen','message.reply','message.react',
+  for (const [id, item] of Object.entries(packages)) validateImProvider(item.capabilities, program(id));
+  assert.deepEqual(packages.wechat.capabilities, ['message.send','session.refresh','auth.connect']);
+  assert.deepEqual(packages.feishu.capabilities, ['message.send','message.listen','message.reply','message.react',
     'message.history','message.context','message.attachment','chat.list','chat.members','auth.connect']);
   const paths = [];
   const api = program('feishu', async ({path}) => {
@@ -169,4 +174,21 @@ test('a late stale send cannot invalidate a newer private context', async () => 
   assert.equal(await api.send({secret,deliveryId:'fixed',message}),true);
   assert.equal(count,2);
   assert.equal(await api.secrets.get('context'),'new');
+});
+
+test('only the Feishu application ships an exact CLI install recipe for every supported target', () => {
+  assert.deepEqual(Object.keys(packages).sort(), ['feishu', 'wechat']);
+  assert.equal(packages.wechat.resources.tool, undefined);
+  const { binary, env, targets, version } = packages.feishu.resources.tool;
+  assert.equal(binary, 'lark-cli');
+  assert.equal(env.LARKSUITE_CLI_CONFIG_DIR, '$profile');
+  assert.equal(env.LARKSUITE_CLI_DATA_DIR, '$data');
+  assert.deepEqual(Object.keys(targets).sort(), ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-riscv64', 'linux-x64', 'win32-arm64', 'win32-x64']);
+  for (const [target, asset] of Object.entries(targets)) {
+    const suffix = target.replace('win32-', 'windows-').replace('-x64', '-amd64');
+    assert.equal(asset.url, 'https://github.com/larksuite/cli/releases/download/v' + version +
+      '/lark-cli-' + version + '-' + suffix + '.' + asset.format);
+    assert.match(asset.binarySha256, /^[0-9a-f]{64}$/);
+    assert.match(asset.sha256, /^[0-9a-f]{64}$/);
+  }
 });

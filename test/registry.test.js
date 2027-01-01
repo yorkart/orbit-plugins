@@ -18,7 +18,7 @@ for (const { plugin, bytes, item } of plugins) {
     assert.equal(bytes.length, item.distribution.size);
     assert.equal(plugin.id, item.id);
     assert.equal(item.distribution.url, (process.env.ORBIT_BASE_URL ? process.env.ORBIT_BASE_URL.replace(/\/$/, '') + '/' : '') + filename(item));
-    assert.doesNotMatch(JSON.stringify(item), /frontend|handlers|SKILL|<script>/);
+    assert.doesNotMatch(JSON.stringify(item), /frontend|handlers|resources|SKILL|<script>/);
     // Only test local source from this checkout. Server uses its own isolated runtime.
     const methods = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
     if (plugin.git) {
@@ -59,6 +59,11 @@ for (const { plugin, bytes, item } of plugins) {
       assert.equal(sent.value, true);
     } else {
       assert.match(plugin.frontend.html, /orbit.connect.v2/);
+      if (plugin.resources) {
+        assert.equal(typeof methods.authenticate, 'function');
+        assert.equal(typeof methods.identity, 'function');
+        return;
+      }
       methods.http = methods.publish = async ({ path, method }) => {
         if (path.includes('token')) return { code: 0, tenant_access_token: 'test' };
         assert.equal(method, 'POST');

@@ -1,17 +1,20 @@
 {
   "api": 2,
-  "id": "builtin.wechat",
+  "id": "orbit-wechat",
   "type": "connector",
-  "source": "builtin",
   "name": "WeChat",
-  "version": "2.1.0",
+  "version": "3.0.0",
   "capabilities": [
     "message.send",
     "session.refresh",
     "auth.connect"
   ],
   "origin": "https://ilinkai.weixin.qq.com",
-  "policy": {
+  "frontend": {
+    "settings": "index.html",
+    "size": "medium"
+  },
+  "resources": {
     "domains": [
       "weixin.qq.com"
     ],
