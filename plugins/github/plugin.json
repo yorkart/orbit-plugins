@@ -2,20 +2,21 @@
   "api": 2,
   "id": "github",
   "name": "GitHub",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "origin": "https://api.github.com",
   "git": {
     "webOrigin": "https://github.com",
     "replies": true,
     "artifact": "pull_request",
     "layout": "owner",
-    "permissionsHeader": "x-accepted-github-permissions",
     "features": [
       "issues",
       "checks",
       "inline-reply",
       "context",
       "preflight"
-    ]
+    ],
+    "workbench": true,
+    "issuePath": "issues"
   }
 }

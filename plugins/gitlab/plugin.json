@@ -2,7 +2,7 @@
   "api": 2,
   "id": "gitlab",
   "name": "GitLab",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "origin": "https://gitlab.com",
   "git": {
     "noun": "MR",
@@ -14,6 +14,8 @@
       "preflight",
       "markdown-mentions",
       "separate-discussions"
-    ]
+    ],
+    "workbench": true,
+    "tokenHeader": "private-token"
   }
 }
