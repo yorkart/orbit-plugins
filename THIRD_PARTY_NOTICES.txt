@@ -4,8 +4,7 @@ GitHub and WeChat paths from Simple Icons (CC0 1.0) via @iconify-json/simple-ico
 GitLab paths from SVG Logos (CC0 1.0) via @iconify-json/logos 1.2.21.
 All product names and trademarks belong to their respective owners.
 
-Feishu and Feishu Bot use Arco Design IconLarkColor from @arco-design/web-react 2.66.20.
-The bot variant adds a chat badge.
+Feishu uses Arco Design IconLarkColor from @arco-design/web-react 2.66.20.
 
 MIT License
 

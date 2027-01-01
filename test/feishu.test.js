@@ -52,6 +52,31 @@ test('packaged SDK verifies bot credentials, refreshes expired tokens, isolates 
   assert.equal((await failure(invoke('authenticate', {config:{}}, runtime))).category, 'configuration');
 });
 
+test('one authenticated Feishu app lists subscription chats and sends owner notifications without a chat ID', async () => {
+  const sent = [];
+  const runtime = { cache: new Map(), async request(url, options) {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.includes('/tenant_access_token/'))
+      return Response.json({ code:0, expire:7200, tenant_access_token:'token' });
+    assert.equal(options.headers.get('authorization'), 'Bearer token');
+    if (pathname.endsWith('/bot/v3/info/')) return Response.json({ code:0, bot:{ open_id:'ou_bot', app_name:'Orbit' } });
+    if (pathname.endsWith('/chats')) return Response.json({ code:0, data:{ items:[{ chat_id:'oc_team', name:'Team' }] } });
+    if (pathname.endsWith('/applications/me')) return Response.json({ code:0, data:{ app:{ owner:{ type:2, owner_id:'ou_owner' } } } });
+    assert.equal(pathname, '/open-apis/im/v1/messages');
+    assert.equal(searchParams.get('receive_id_type'), 'open_id');
+    sent.push(JSON.parse(options.body));
+    return Response.json({ code:0, data:{ message_id:'om_card' } });
+  } };
+  const { account } = await invoke('authenticate', {}, runtime);
+  assert.equal((await invoke('chats', { account }, runtime)).items[0].id, 'oc_team');
+  const message = { title:'Task completed', fields:[], body_label:'Result', body:'Done' };
+  assert.equal(await invoke('send', { message, deliveryId:'delivery' }, runtime), true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].receive_id, 'ou_owner');
+  assert.equal(sent[0].msg_type, 'interactive');
+  assert.equal(sent[0].uuid, 'delivery');
+});
+
 test('permission failures expose scoped guidance without upstream diagnostics', async () => {
   const result = await failure(invoke('members', {account,chat:'oc_team',continuation:{joined:true}}, {
     request: async url => url.includes('/tenant_access_token/')
