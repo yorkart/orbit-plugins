@@ -14,7 +14,7 @@ try {
   for (const name of files) renameSync(join(staging, name), join('dist', name));
   // Drop obsolete build outputs when the same checkout is used for a new release.
   for (const name of readdirSync('dist')) {
-    if (/^[a-z][a-z0-9_-]*-\d+\.\d+\.\d+\.orbit$/.test(name) && !files.includes(name)) rmSync(join('dist', name));
+    if ((name.endsWith('.json') || /^[a-z][a-z0-9_-]*-\d+\.\d+\.\d+\.orbit$/.test(name)) && !files.includes(name)) rmSync(join('dist', name));
   }
 } finally {
   rmSync(staging, { recursive: true, force: true });

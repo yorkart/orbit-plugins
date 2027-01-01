@@ -1,4 +1,113 @@
-({
+(() => {
+const encodedPath = value => value.split('/').map(encodeURIComponent).join('/');
+const user = value => ({ id: String(value?.id ?? ''), username: value?.login ?? '', display_name: value?.name || value?.login || '' });
+const summary = pr => ({ number: pr.number, status: pr.merged_at ? 'merged' : pr.state, draft: pr.draft ?? false,
+  title: pr.title, source_branch: pr.head.ref, target_branch: pr.base.ref, url: pr.html_url,
+  created_at: pr.created_at, updated_at: pr.updated_at });
+const comment = value => ({ id: String(value.id), author: (value.author ?? value.user)?.login ?? '', body: value.body ?? '',
+  created_at: value.createdAt ?? value.created_at ?? '', updated_at: value.updatedAt ?? value.updated_at ?? '' });
+const thread = (id, comments, path = null, line = null, status = 'comment') => ({ id: String(id), path, line, status,
+  author: comments[0]?.author ?? '', body: comments[0]?.body ?? '', updated_at: comments.at(-1)?.updated_at ?? null, comments });
+
+return ({
+  async commitLinks({ repository, commit }) {
+    const remote_url = this.platform.webOrigin + '/' + encodedPath(repository);
+    return { remote_url, commit_url: remote_url + '/commit/' + encodeURIComponent(commit) };
+  },
+  async listPullRequests({ token, identity, repository, state }) {
+    if (!['open', 'all'].includes(state)) throw Error('Invalid state');
+    const current = await this.api(token, 'user');
+    if (!identity.id || String(current.id) !== identity.id) throw Error('Account changed');
+    const items = await this.pages(token, 'repos/' + repository + '/pulls?state=' + state + '&sort=updated&direction=desc');
+    return { current_user: user(current), pull_requests: items.filter(item => item.user?.id === current.id).map(summary) };
+  },
+  decodeHttp({ status, headers, message, response, verifying }) {
+    const permissions = headers['x-accepted-github-permissions'];
+    const limited = headers['retry-after'] != null || headers['x-ratelimit-remaining'] === '0' || /rate limit/i.test(message);
+    const forbidden = status === 403 && !limited && !!(permissions || /resource not accessible/i.test(message));
+    if (response === 'optional' && [404, 410].includes(status)) return { optional: true };
+    if (response === 'checks') {
+      if (forbidden) return { checks: 'unavailable', optional: true };
+      if (verifying && [404, 409].includes(status)) return { missing: true };
+      if (status >= 200 && status < 300) return { checks: 'verified' };
+    }
+    return { permissions, forbidden, gone: status === 410 || status === 403 && /locked/i.test(message) };
+  },
+  async repositoryInfo({ token, repository }) {
+    const repo = await this.api(token, 'repos/' + repository);
+    return { avatar_url: repo.owner?.avatar_url || null };
+  },
+  async pullRequest({ token, repository, number }) {
+    const prefix = 'repos/' + repository;
+    const endpoint = prefix + '/pulls/' + number;
+    const pr = await this.api(token, endpoint);
+    const warnings = [];
+    const files = await this.pages(token, endpoint + '/files');
+    if (files.length < pr.changed_files) warnings.push('File list incomplete');
+    const reviews = await this.pages(token, endpoint + '/reviews');
+    const latest = new Map();
+    for (const review of reviews) {
+      if (['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(review.state)) latest.set(review.user?.id, review.state);
+    }
+    const decisions = [...latest.values()];
+    const review = decisions.includes('CHANGES_REQUESTED') ? 'changes_requested'
+      : pr.requested_reviewers?.length ? 'review_required' : decisions.includes('APPROVED') ? 'approved' : 'unknown';
+    const runs = await this.pages(token, prefix + '/commits/' + encodeURIComponent(pr.head.sha) + '/check-runs', true);
+    const checks = runs.map(run => ({ id: String(run.id), name: run.name, status: run.status, conclusion: run.conclusion || '',
+      details_url: run.details_url ?? null, description: run.output?.title ?? '', text: '', required: false,
+      started_at: run.started_at ?? null, completed_at: run.completed_at ?? null }));
+    const statuses = checks.map(check => check.conclusion || check.status);
+    const ci = statuses.some(status => ['failure', 'error', 'cancelled', 'timed_out', 'action_required', 'startup_failure'].includes(status)) ? 'failed'
+      : statuses.length && statuses.every(status => ['success', 'neutral', 'skipped'].includes(status)) ? 'passed' : statuses.length ? 'pending' : 'unknown';
+    const comments = await this.pages(token, endpoint + '/comments');
+    const groups = new Map();
+    for (const item of comments) {
+      const id = item.in_reply_to_id ?? item.id;
+      if (!groups.has(id)) groups.set(id, []);
+      groups.get(id).push(item);
+    }
+    const threads = [...groups].map(([id, items]) => thread(id, items.map(comment), items[0].path, items[0].line, 'unknown'));
+    if (threads.length) warnings.push('GitHub REST does not expose thread resolution status.');
+    const general = await this.pages(token, prefix + '/issues/' + number + '/comments');
+    threads.push(...general.map(value => thread('issue-' + value.id, [comment(value)])));
+    const mergeState = (pr.mergeable_state || 'unknown').toUpperCase();
+    const mergeable = mergeState === 'UNKNOWN' ? null : mergeState === 'CLEAN' && !pr.draft;
+    return { ...summary(pr), description: pr.body ?? '', changes_count: pr.changed_files, commits_count: pr.commits,
+      review_status: review, check_summary_status: ci, mergeable,
+      reviewers: (pr.requested_reviewers ?? []).map(user), checks, unresolved_threads: threads.filter(value => value.status === 'open'),
+      files: files.map(file => ({ path: file.filename, change_type: ({ added: 'A', removed: 'D', renamed: 'R', copied: 'C' })[file.status] ?? 'M',
+        additions: file.additions ?? null, deletions: file.deletions ?? null })), author: user(pr.user), labels: (pr.labels ?? []).map(label => label.name),
+      merge_checks: [{ name: 'merge_state', passed: mergeable, reason: mergeState }], threads, warnings, diverged_commits_count: 0,
+      milestone: pr.milestone?.title ?? null };
+  },
+  async content(token, repository, path, ref) {
+    if (!repository || !ref || path.split('/').some(part => !part || part === '.' || part === '..')) throw Error('Invalid file');
+    const value = await this.api(token, 'repos/' + encodedPath(repository) + '/contents/' + encodedPath(path) + '?ref=' + encodeURIComponent(ref));
+    if (value.encoding !== 'base64' || value.size > 1024 * 1024) return { text: null, binary: false, truncated: true };
+    return this.decodeFile(value.content);
+  },
+  async pullRequestDiff({ token, repository, number, path, patch_only }) {
+    const endpoint = 'repos/' + repository + '/pulls/' + number;
+    const files = await this.pages(token, endpoint + '/files');
+    const file = files.find(value => value.filename === path);
+    if (!file) throw Error('File is not part of this review');
+    const request = await this.api(token, endpoint);
+    const oldPath = file.previous_filename ?? path;
+    let original = { text: '', binary: false, truncated: false };
+    let modified = { ...original };
+    if (file.status !== 'added') {
+      const comparison = await this.api(token, 'repos/' + repository + '/compare/' + encodeURIComponent(request.base.sha)
+        + '...' + encodeURIComponent(request.head.sha) + '?per_page=1');
+      original = await this.content(token, repository, oldPath, comparison.merge_base_commit.sha);
+    }
+    if (file.status !== 'removed') modified = await this.content(token, repository, path, request.head.sha);
+    const hunks = file.patch;
+    const binary = original.binary || modified.binary;
+    const truncated = original.truncated || modified.truncated || !binary && !hunks && original.text !== modified.text;
+    const patch = binary || truncated ? null : hunks ? '--- a/' + oldPath + '\n+++ b/' + path + '\n' + hunks : '';
+    return { number, path, original_path: oldPath === path ? null : oldPath,
+      original: patch_only ? null : original.text, modified: patch_only ? null : modified.text, patch, binary, truncated };
+  },
   async api(token, path, options = {}) {
     return await this.http({ path: '/' + path, headers: { authorization: 'Bearer ' + token, accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28' }, ...options });
@@ -200,4 +309,5 @@
     return { status: 'ok', messages: messages.slice(offset, offset + 20), next_resource: offset + 20 < messages.length
       ? prefix + '/pulls/' + ref.number + '/thread/' + thread[1] + '?offset=' + (offset + 20) : null };
   }
-})
+});
+})()

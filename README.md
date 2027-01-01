@@ -1,27 +1,29 @@
 # Orbit plugins
 
 This repository maintains the Orbit Plugin API v2 implementations.
-`plugins/` builds installable GitHub, GitLab, Feishu Bot and WeCom Bot packages.
-`providers/` supplies the pinned Feishu application and personal WeChat programs.
-The SDK performs network and command I/O in a dedicated worker per connection.
-Only the pinned provider can use the managed Feishu tool and profile. The server
-authorizes calls, selects credentials and owns durable consumer offsets.
+The registry publishes six independent packages from `plugins/`, including
+the Feishu application, personal WeChat, Feishu Bot, WeCom Bot, GitHub and GitLab.
+The SDK performs network and command I/O in a worker per connection.
+Orbit authorizes calls, selects credentials and owns durable consumer offsets.
 
 ## Use
 
-Open **Settings → Plugins**. Refresh the official source, import selected .orbit archives with their matching registry.json or register an enterprise HTTPS source. Review the origin, permissions and digest before installing a package. Refreshing a catalog leaves installed versions in place. GitHub and GitLab updates use the official source. A local import skips identical preinstalled packages and rejects changes to their protected IDs.
-
-Restart Server after changing installed Git plugins. Create global accounts in **Settings → Plugins**. Choose a connection, repository scope and admission policy in each namespace under **Assistant → Subscriptions**. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
+Open **Settings → Plugins**. Refresh the official source, import selected .orbit archives with their matching registry.json or register an enterprise HTTPS source. Review the origin, permissions and digest before installing a package. Refreshing a catalog leaves installed versions in place. Every external package is installed explicitly. After a refresh, choose
+**Update** to switch an installed version. Install, update and uninstall take
+effect immediately. Remove account references and connections before uninstall.
+The publisher and compatibility contract remain bound to the ID.
+ Create global accounts in **Settings → Plugins**. Choose a connection, repository scope and admission policy in each namespace under **Assistant → Subscriptions**. The GitHub plugin handles issues, PRs, checks and review replies. The GitLab plugin handles MRs, threaded discussions and replies. Both support source reads, ownership checks and follow-up on bound reviews.
 
 For message delivery, create or reuse connections in **Settings → Notifications** and select them for task completion or automation failure notifications.
 
 ## IM operations
 
-The provider manifests declare the public operations that Orbit can call.
-The snapshot build validates every declared operation and authentication
-handler against the SDK map. The Feishu profile uses `app_secret` and the
-WeChat profile uses `qr`. The latter checks that a restored scan matches
-the existing account and user before returning a restoration result.
+The package tests validate every declared operation and authentication
+handler against the SDK map. Both programs implement the SDK's authentication contract.
+Feishu verifies the application, sets up its private tool profile and checks
+the bot identity. WeChat verifies the account and scanner during restoration.
+An opaque continuation carries pending scan state. Only the prompt reaches
+the plugin settings frame. All IM packages use the same settings bridge.
 
 | Program | Notifications | Subscriptions | Other operations |
 | --- | --- | --- | --- |
@@ -34,8 +36,42 @@ and normalizes context rows, image references and delivery receipts before
 they cross the worker boundary. It omits the bot's own messages from
 history while retaining explicit deletions and per-item failures. Replies,
 reactions and downloads receive the original chat ID. A failed reaction cannot substitute for a
-text reply. WeChat's `receive` handles session refresh and never publishes
+text reply. WeChat's `refresh` handles session refresh and never publishes
 assistant events.
+
+## Adding an IM plugin
+
+For an ordinary platform, ship a registry package with its settings page,
+origin, capability list and handlers. The page calls `orbit.saveConfig` and
+responds to prompts via `orbit.continueAuth` or `orbit.cancelAuth`. The
+`authenticate` handler may return a prompt with private continuation state.
+A verified result supplies the stable account and optionally an opaque
+credential. The independent `identity` check must agree before publication.
+
+Declare `session.refresh` for background maintenance. Implement one bounded
+`refresh` call and a read-only `session` query. Keep tokens in `this.secrets`
+and cursors in `this.storage`. Only `message.listen` produces subscription events.
+Check a notification with `orbit.testDelivery()` and record a user response
+using `orbit.receipt(testId, received)`.
+
+## Official IM packages and CLI upgrades
+
+Install `orbit-feishu` or `orbit-wechat` from the official HTTPS source.
+Review the package digest and requested resources. Private registries and local
+archives cannot request these privileges. Previous built-in IM bindings are
+discarded. Create new connections and explicitly select each destination
+and subscription. Webhook packages remain separate choices.
+
+The Feishu plugin owns the installation recipe in `plugins/orbit-feishu/plugin.json`.
+To upgrade, obtain the reviewed upstream `checksums.txt` and matching seven
+release archives in one directory. Run `python3 scripts/pin-cli.py VERSION DIR`,
+review the URLs, archive hashes and executable hashes, bump the plugin version
+and publish the registry. The script reads archives locally without executing them.
+Normal plugin builds and installs require no Python or npm install scripts.
+The SDK installs the appropriate binary at package activation. Connections
+share this immutable version and use separate UUID-scoped profiles. An upgrade
+requires fresh approval and a successful integrity check before switching.
+The WeChat package only requests HTTPS subdomains and additional headers.
 
 ## Build
 
@@ -49,13 +85,11 @@ npm test
 ```
 
 Tests use local fixtures. Verify live permissions, rate limits and delivery before
-enabling production subscriptions. After a successful build, copy both
-`dist/default-git.json` and `dist/providers.json` to Orbit's
-`server/backend/src/modules/plugins/` directory. The snapshot script verifies
-Git archive checksums and builds the pinned provider table from this checkout.
-Review the generated programs and the SDK runner together. Copy `runner.mjs`,
-`engine.mjs`, `command.mjs`, `storage.mjs` and `im.json` from the matching SDK release
-into the same server directory. A registry entry cannot replace a pinned program.
+enabling production subscriptions. Every platform ships as its own archive.
+A release contains only the catalog, archives and checksums. No files need
+to be copied into Server. For a change, increment the affected package version.
+Keep its capabilities, origin, Git review URL and authentication contract compatible.
+Use a new ID for a breaking change.
 
 The server invokes each handler with JSON. The local SDK provides `this.http`,
 `this.exec`, `this.storage` and `this.secrets`. The worker emits ordered events
@@ -68,8 +102,8 @@ and a terminal result or error. It never requests an operation from the server.
   paged discovery, history, live events, attachments, cards and replies. It
   emits readiness and normalized IM messages through `this.emit`.
 - The WeChat worker handles QR login, authenticated requests, direct scanner
-  context and stale-session detection. It returns an explicit retry decision.
-  The server persists invalidation before retrying with the same delivery ID.
+  context and stale-session detection. It updates its private context atomically
+  before retrying a stale send with the same delivery ID.
 
 ## Release
 
@@ -85,7 +119,7 @@ with the index for offline import. For a versioned build set `ORBIT_RELEASE` and
 `ORBIT_BASE_URL` before running build and test.
 
 The build workflow packs the SDK from a pinned commit of `yorkart/orbit-sdk`.
-Update the pin and the Server snapshots together when changing the contract.
+Update the pin when changing the SDK contract.
 Pull requests and pushes to `main` validate, test and upload the `orbit-plugins`
 workflow artifact with read-only permissions. They leave the official registry unchanged.
 Manual runs also build only by default.
@@ -100,4 +134,8 @@ and skips publication if `main` has advanced. It creates one GitHub Release and 
 
 Place the plugins you intend to distribute in your own project. For a compatible internal GitLab instance, copy the gitlab plugin directory into plugins/, assign a unique permanent ID, change the display name and HTTPS origin, update SKILL.md and rebuild. The default web origin matches the API origin. For GitHub-compatible services with a separate API host, set git.webOrigin as well. Adapt endpoint paths if the internal service uses an API prefix. The SDK provides both the ID and web origin to handlers as this.platform.
 
-Host the generated registry.json or provide your own index following the SDK schema. You can store archives separately and use any publishing pipeline. Keep all credentials in Orbit, outside the package. Reserve the IDs github and gitlab for the public platforms. Credentials belong to the global connection UUID. Namespaces retain independent subscription scopes and progress.
+Host the generated registry.json or provide your own index following the SDK schema. You can store archives separately and use any publishing pipeline. Keep all credentials in Orbit, outside the package. Use distinct IDs for forks to avoid conflicts with existing publisher bindings. Credentials belong to the global connection UUID. Namespaces retain independent subscription scopes and progress.
+
+## Git workbench
+
+GitHub and GitLab 2.1.0 declare `git.read` for authored review lists, detail, revision-pinned file diffs, commit links and repository avatars. Install the desired package and verify a Connector with repository read permissions. The workbench passes a canonical repository name, never a local checkout path. Tokens stay in the per-connection worker call. API headers, page cursors, missing discussions, checks and link formats are interpreted here. File requests must match the review's changed files. GitHub REST discussions with unavailable resolution state are marked unknown. GitLab uses the MR comparison refs and source project for fork changes.

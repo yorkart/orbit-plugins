@@ -1,0 +1,63 @@
+<style>
+  body { font: 14px system-ui; margin: 20px; color: #20354d; background: white }
+  form,label { display: grid; gap: 8px }
+  form { gap: 18px }
+  input,button { font: inherit; padding: 10px; border: 1px solid #bccbd8; border-radius: 7px }
+  button { background: #165bc7; color: white; cursor: pointer }
+  output { color: #a33228 }
+  :root { color-scheme: light dark }
+  @media (prefers-color-scheme: dark) {
+    body { background: #25272a; color: #e8ebee }
+    input { border-color: #44484d; background: #1d1f21; color: inherit }
+    output { color: #ff9999 }
+  }
+  input { min-width: 0 }
+  details { overflow-wrap: anywhere }
+  button:disabled { opacity: .55 }
+</style>
+<form>
+  <label>App ID<input name="appId" required autocomplete="off"></label>
+  <label>App Secret<input name="secret" type="password" autocomplete="new-password"></label>
+  <details><summary>Bot permissions · 机器人权限</summary>
+  Enable bot capabilities, message events and required chat and member scopes in Feishu. Publish the version and add the bot to the chat.
+  请在飞书开放平台启用机器人、消息事件、群聊和成员权限，发布应用并将机器人加入目标群。</details>
+  <details><summary>Required scopes · 权限范围</summary>
+    <p>Enable the long connection event <code>im.message.receive_v1</code>. Give the bot access only to the chats it needs.</p>
+    <p>Subscribe and reply · 接收与回复</p>
+    <code>im:message.p2p_msg:readonly im:message.group_at_msg:readonly im:message:send_as_bot</code>
+    <p>Chat selection and history · 选群与历史消息</p>
+    <code>im:chat:readonly im:chat.members:read im:message.group_msg im:message:readonly</code>
+    <p>Images and reactions · 图片与回应</p>
+    <code>im:resource im:message.reactions:write_only</code>
+  </details>
+  <button type="button" disabled>Verify and save · 验证并保存</button><output role="alert"></output>
+</form>
+<script>
+const form = document.querySelector('form');
+const { appId, secret } = form.elements;
+const button = form.querySelector('button');
+const output = form.querySelector('output');
+form.oninput = () => orbit.setDirty(true);
+async function start() {
+  const { value, revision, configured } = await orbit.getConfig();
+  appId.value = value.app_id || '';
+  secret.required = !configured;
+  if (configured) secret.placeholder = '••••••••';
+  button.onclick = async () => {
+    if (!form.reportValidity()) return;
+    button.disabled = true;
+    const next = { app_id: appId.value.trim() };
+    const password = secret.value || undefined;
+    try {
+      if (value.app_id !== next.app_id && !password) throw Error('Enter the App Secret for this app.');
+      await orbit.saveConfig(next, revision, password);
+      secret.value = ""; await orbit.close();
+    } catch (error) { output.textContent = error.message; button.disabled = false; }
+  };
+  button.disabled = false;
+}
+orbit.ready().then(start).catch(error => output.textContent = error.message);
+form.onkeydown = event => {
+  if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); button.click(); }
+};
+</script>

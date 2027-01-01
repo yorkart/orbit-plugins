@@ -1,4 +1,120 @@
-({
+(() => {
+const encodedPath = value => value.split('/').map(encodeURIComponent).join('/');
+const user = value => ({ id: String(value?.id ?? ''), username: value?.username ?? '', display_name: value?.name || value?.username || '' });
+const summary = mr => ({ number: mr.iid, status: mr.state === 'opened' ? 'open' : mr.state,
+  draft: mr.draft ?? mr.work_in_progress ?? /^(Draft|WIP):/i.test(mr.title), title: mr.title,
+  source_branch: mr.source_branch, target_branch: mr.target_branch, url: mr.web_url,
+  created_at: mr.created_at, updated_at: mr.updated_at });
+const comment = note => ({ id: String(note.id), author: note.author?.username ?? '', body: note.body ?? '',
+  created_at: note.created_at ?? '', updated_at: note.updated_at ?? '' });
+
+return ({
+  async commitLinks({ repository, commit }) {
+    const remote_url = this.platform.webOrigin + '/' + encodedPath(repository);
+    return { remote_url, commit_url: remote_url + '/-/commit/' + encodeURIComponent(commit) };
+  },
+  async listPullRequests({ token, identity, repository, state }) {
+    if (!['open', 'all'].includes(state)) throw Error('Invalid state');
+    const current = await this.api(token, 'user');
+    if (!identity.id || String(current.id) !== identity.id) throw Error('Account changed');
+    const items = await this.pages(token, this.project(repository) + '?scope=all&author_id=' + encodeURIComponent(current.id)
+      + '&order_by=updated_at&sort=desc' + (state === 'open' ? '&state=opened' : ''));
+    return { current_user: user(current), pull_requests: items.filter(item => item.author?.id === current.id).map(summary) };
+  },
+  decodeHttp({ status, method, response, headers, message }) {
+    const forbidden = status === 403 && headers['retry-after'] == null && headers['x-ratelimit-remaining'] !== '0' && !/rate limit/i.test(message);
+    if (response === 'optional' && (forbidden || [404, 410].includes(status))) return { optional: true };
+    if (response === 'page') return { next: headers['x-next-page'] ?? null };
+    return { forbidden, gone: status === 410 || status === 403 && /locked/i.test(message) || method === 'POST' && status === 404 };
+  },
+  async repositoryInfo({ token, repository }) {
+    const project = await this.api(token, 'projects/' + encodeURIComponent(repository));
+    const avatar = project.namespace?.avatar_url;
+    return { avatar_url: avatar?.startsWith('/') ? this.platform.webOrigin + avatar : avatar || null };
+  },
+  async pages(token, path) {
+    const results = [];
+    await this.eachPage(token, path, ({ rows }) => { results.push(...rows); });
+    return results;
+  },
+  async threads(token, endpoint) {
+    const discussions = await this.pages(token, endpoint + '/discussions');
+    return discussions.flatMap(discussion => {
+      const notes = (discussion.notes ?? []).filter(note => !note.system);
+      if (!notes.length) return [];
+      const first = notes[0];
+      const position = first.position;
+      const resolvable = notes.filter(note => note.resolvable);
+      const status = resolvable.length ? resolvable.every(note => note.resolved) ? 'resolved' : 'open' : 'comment';
+      const comments = notes.map(comment);
+      return [{ id: String(discussion.id), path: position?.new_path ?? position?.old_path ?? null,
+        line: position?.new_line ?? position?.old_line ?? null, status, author: comments[0].author, body: comments[0].body,
+        updated_at: comments.at(-1).updated_at, comments }];
+    });
+  },
+  async pullRequest({ token, repository, number }) {
+    const endpoint = this.path({ repository, number });
+    const mr = await this.api(token, endpoint);
+    const warnings = [];
+    const files = await this.pages(token, endpoint + '/diffs');
+    const threads = await this.threads(token, endpoint);
+    const commits = await this.pages(token, endpoint + '/commits');
+    const approvals = await this.api(token, endpoint + '/approvals', { response: 'optional' });
+    if (!approvals) warnings.push('Approval status unavailable');
+    const pipeline = mr.head_pipeline ?? (await this.pages(token, endpoint + '/pipelines')).find(value => value.sha === mr.sha);
+    const jobs = pipeline ? await this.pages(token, 'projects/' + encodeURIComponent(pipeline.project_id ?? mr.source_project_id ?? repository)
+      + '/pipelines/' + encodeURIComponent(pipeline.id) + '/jobs') : [];
+    const checks = jobs.map(job => ({ id: String(job.id), name: job.name ?? '', status: job.status ?? 'unknown',
+      conclusion: ['success', 'failed', 'canceled', 'skipped'].includes(job.status) ? job.status : '',
+      details_url: job.web_url ?? null, description: job.failure_reason ?? '', text: '', required: !job.allow_failure,
+      started_at: job.started_at ?? null, completed_at: job.finished_at ?? null }));
+    const pipelineStatus = pipeline?.status;
+    const ci = pipelineStatus === 'success' ? 'passed' : ['failed', 'canceled'].includes(pipelineStatus) ? 'failed'
+      : ['created', 'waiting_for_resource', 'preparing', 'pending', 'running', 'manual', 'scheduled'].includes(pipelineStatus) ? 'pending' : 'unknown';
+    const mergeState = mr.detailed_merge_status ?? mr.merge_status ?? 'unknown';
+    const unknown = ['unknown', 'unchecked', 'checking', 'preparing', 'approvals_syncing'].includes(mergeState);
+    const draft = summary(mr).draft;
+    const mergeable = unknown ? null : ['mergeable', 'can_be_merged'].includes(mergeState) && !draft;
+    const count = Number.parseInt(mr.changes_count, 10);
+    if ((Number.isFinite(count) && files.length < count) || String(mr.changes_count).endsWith('+')) warnings.push(`File list may be incomplete: ${files.length}/${mr.changes_count}.`);
+    if (files.some(file => file.too_large || file.collapsed)) warnings.push('Some file patches are collapsed or too large in GitLab.');
+    return { ...summary(mr), description: mr.description ?? '', changes_count: Number.isFinite(count) ? count : files.length,
+      commits_count: commits?.length ?? 0, review_status: approvals ? approvals.approved === true || approvals.approvals_left === 0 ? 'approved' : 'review_required' : 'unknown',
+      check_summary_status: ci, mergeable, reviewers: (mr.reviewers ?? []).map(user), checks,
+      unresolved_threads: threads.filter(value => value.status === 'open'), files: files.map(file => {
+        const complete = typeof file.diff === 'string' && !file.too_large && !file.collapsed;
+        const lines = complete ? file.diff.split('\n') : [];
+        return { path: file.new_path, change_type: file.new_file ? 'A' : file.deleted_file ? 'D' : file.renamed_file ? 'R' : 'M',
+          additions: complete ? lines.filter(line => line.startsWith('+') && !line.startsWith('+++')).length : null,
+          deletions: complete ? lines.filter(line => line.startsWith('-') && !line.startsWith('---')).length : null };
+      }), author: mr.author ? user(mr.author) : null, labels: mr.labels ?? [], milestone: mr.milestone?.title ?? null,
+      diverged_commits_count: mr.diverged_commits_count ?? 0, merge_checks: [{ name: 'merge_state', passed: mergeable, reason: mergeState }],
+      threads, warnings };
+  },
+  async content(token, repository, path, ref) {
+    if (!repository || !ref || path.split('/').some(part => !part || part === '.' || part === '..')) throw Error('Invalid file');
+    const value = await this.api(token, 'projects/' + encodeURIComponent(repository) + '/repository/files/' + encodeURIComponent(path) + '?ref=' + encodeURIComponent(ref));
+    if (value.encoding !== 'base64' || value.size > 1024 * 1024) return { text: null, binary: false, truncated: true };
+    return this.decodeFile(value.content);
+  },
+  async pullRequestDiff({ token, repository, number, path, patch_only }) {
+    const endpoint = this.path({ repository, number });
+    const files = await this.pages(token, endpoint + '/diffs');
+    const file = files.find(value => value.new_path === path);
+    if (!file) throw Error('File is not part of this review');
+    const request = await this.api(token, endpoint);
+    const oldPath = file.old_path ?? path;
+    let original = { text: '', binary: false, truncated: false };
+    let modified = { ...original };
+    if (!file.new_file) original = await this.content(token, repository, oldPath, request.diff_refs?.base_sha);
+    if (!file.deleted_file) modified = await this.content(token, request.source_project_id ?? repository, path, request.diff_refs?.head_sha ?? request.sha);
+    const hunks = file.collapsed || file.too_large ? null : file.diff;
+    const binary = original.binary || modified.binary;
+    const truncated = original.truncated || modified.truncated || !binary && !hunks && original.text !== modified.text;
+    const patch = binary || truncated ? null : hunks ? '--- a/' + oldPath + '\n+++ b/' + path + '\n' + hunks : '';
+    return { number, path, original_path: oldPath === path ? null : oldPath,
+      original: patch_only ? null : original.text, modified: patch_only ? null : modified.text, patch, binary, truncated };
+  },
   async api(token, path, options = {}) {
     return await this.http({ path: '/api/v4/' + path, headers: { 'private-token': token }, ...options });
   },
@@ -21,8 +137,8 @@
       if (!Number.isSafeInteger(page) || page < 1) throw Error('Invalid page');
       const query = (path.includes('?') ? '&' : '?') + 'per_page=100&page=' + page;
       const { data: rows, next } = await this.api(token, path + query, { response: 'page' });
-      if (!Array.isArray(rows) || rows.length && seen.has(rows[0].id)) throw Error('Invalid page');
-      if (rows.length) seen.add(rows[0].id);
+      if (!Array.isArray(rows) || rows.length && seen.has((rows[0].id ?? rows[0].new_path ?? rows[0].iid))) throw Error('Invalid page');
+      if (rows.length) seen.add((rows[0].id ?? rows[0].new_path ?? rows[0].iid));
       const more = next ?? (rows.length === 100 ? String(page + 1) : '');
       if (more && (!rows.length || more !== String(page + 1))) throw Error('Invalid pagination');
       const proceed = await consume.call(this, { rows, more, page });
@@ -176,4 +292,5 @@
       url: ref.url + '#note_' + note.id })),
       next_resource: rows.length === 20 ? resource.replace(/\d+$/, String(Number(page) + 1)) : null };
   }
-})
+});
+})()

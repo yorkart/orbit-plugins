@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           repository: yorkart/orbit-sdk
-          ref: 70e51588eb658b7b85852885fbc2694f9d3d43cd # Plugin API v2 (orbit-sdk#2)
+          ref: 71e0b4dc1408bf0b88c8aca70ebf53cd872f6ed9 # Git workbench (orbit-sdk#3)
           path: sdk-tools
           persist-credentials: false
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38

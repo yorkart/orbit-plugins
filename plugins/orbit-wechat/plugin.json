@@ -1,0 +1,27 @@
+{
+  "api": 2,
+  "id": "orbit-wechat",
+  "type": "connector",
+  "name": "WeChat",
+  "version": "3.0.0",
+  "capabilities": [
+    "message.send",
+    "session.refresh",
+    "auth.connect"
+  ],
+  "origin": "https://ilinkai.weixin.qq.com",
+  "frontend": {
+    "settings": "index.html",
+    "size": "medium"
+  },
+  "resources": {
+    "domains": [
+      "weixin.qq.com"
+    ],
+    "headers": [
+      "ilink-app-id",
+      "ilink-app-clientversion",
+      "authorizationtype"
+    ]
+  }
+}

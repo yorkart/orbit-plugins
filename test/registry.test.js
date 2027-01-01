@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { decodeBundle, filename } from '@yorkart/orbit-sdk';
 import vm from 'node:vm';
@@ -11,6 +11,17 @@ const plugins = catalog.plugins.map(item => {
   const bytes = read(filename(item));
   return { plugin: decodeBundle(bytes), bytes, item };
 });
+test('each installed connector is independently distributable with a stable upgrade contract', async () => {
+  const { installationContract, upgradeIssue } = await import('@yorkart/orbit-sdk/lifecycle');
+  const expected = ['checksums.txt', 'registry.json', ...catalog.plugins.map(filename)];
+  assert.deepEqual(readdirSync(new URL('../dist/', import.meta.url)).sort(), expected.sort());
+  for (const { plugin, item } of plugins) {
+    const contract = installationContract(plugin, item.distribution.sha256);
+    assert.equal(upgradeIssue(contract, structuredClone(contract)), undefined);
+    assert.equal(upgradeIssue(contract, { ...contract, archiveSha256: 'a'.repeat(64) }), 'version');
+    assert.ok(!('handlers' in contract));
+  }
+});
 for (const { plugin, bytes, item } of plugins) {
   test(plugin.id + ' registry digest and entry points', async () => {
     assert.equal(catalog.schemaVersion, 2);
@@ -18,7 +29,7 @@ for (const { plugin, bytes, item } of plugins) {
     assert.equal(bytes.length, item.distribution.size);
     assert.equal(plugin.id, item.id);
     assert.equal(item.distribution.url, (process.env.ORBIT_BASE_URL ? process.env.ORBIT_BASE_URL.replace(/\/$/, '') + '/' : '') + filename(item));
-    assert.doesNotMatch(JSON.stringify(item), /frontend|handlers|SKILL|<script>/);
+    assert.doesNotMatch(JSON.stringify(item), /frontend|handlers|resources|SKILL|<script>/);
     // Only test local source from this checkout. Server uses its own isolated runtime.
     const methods = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
     if (plugin.git) {
@@ -59,6 +70,11 @@ for (const { plugin, bytes, item } of plugins) {
       assert.equal(sent.value, true);
     } else {
       assert.match(plugin.frontend.html, /orbit.connect.v2/);
+      if (plugin.resources) {
+        assert.equal(typeof methods.authenticate, 'function');
+        assert.equal(typeof methods.identity, 'function');
+        return;
+      }
       methods.http = methods.publish = async ({ path, method }) => {
         if (path.includes('token')) return { code: 0, tenant_access_token: 'test' };
         assert.equal(method, 'POST');
@@ -135,3 +151,44 @@ test('GitLab reply deduplication stops on a matching reply across discussion pag
   assert.match(paths[1], /page=2$/);
   assert.equal(result, 'sent');
 });
+
+for (const { plugin } of plugins.filter(item => item.plugin.git)) {
+  test(plugin.id + ' workbench uses the verified identity and only reads member files at review revisions', async () => {
+    assert.ok(plugin.capabilities.includes('git.read'));
+    const api = vm.runInNewContext('(' + plugin.handlers + ')', {}, { timeout: 1000 });
+    const input = { repository: 'org/repo', token: 'secret', identity: { id:'19' }, number: 3, path:'file.txt', state:'open' };
+    const me = { id:19, login:'user', username:'user' };
+    const request = { number:3, iid:3, user:me, author:me, head:{sha:'head'}, base:{sha:'tip'},
+      diff_refs:{base_sha:'base',head_sha:'head'}, changed_files:1, changes_count:'1' };
+    const file = { id:1, filename:'file.txt', new_path:'file.txt', old_path:'file.txt', diff:'@@ example', patch:'@@ example' };
+    const reads = [];
+    api.decodeFile = async text => ({text, binary:false, truncated:false});
+    api.http = async ({path, response, headers}) => {
+      assert.equal(headers.authorization ?? headers['private-token'], plugin.id === 'github' ? 'Bearer secret' : 'secret');
+      const route = path.split('?')[0];
+      if (route.endsWith('/user')) return me;
+      if (route.endsWith('/3')) return request;
+      if (route.includes('/compare/')) return {merge_base_commit:{sha:'base'}};
+      if (route.endsWith('/file.txt')) {
+        reads.push(path);
+        return { encoding:'base64', content:path.split('ref=')[1] };
+      }
+      if (!path.includes('?')) return { owner:{avatar_url:'https://img.example/avatar'}, namespace:{avatar_url:'/avatar'} };
+      const data = /\/(pulls|merge_requests)$/.test(route) ? [request,{...request,user:{},author:{}}]
+        : /\/(diffs|files)$/.test(route) ? [file] : [];
+      return response === 'page' ? {data,next:''} : response === 'checks' ? {check_runs:[]} : data;
+    };
+    assert.equal((await api.listPullRequests(input)).pull_requests.length, 1);
+    await assert.rejects(api.listPullRequests({...input,identity:{id:'21'}}), /Account/);
+    assert.equal((await api.pullRequest(input)).files[0].path, input.path);
+    await assert.rejects(api.pullRequestDiff({...input,path:'other'}), /not part/);
+    assert.equal(reads.length, 0);
+    const diff = await api.pullRequestDiff(input);
+    assert.equal(diff.original,'base');
+    assert.equal(diff.modified,'head');
+    assert.match(diff.patch,/@@ example/);
+    assert.equal((await api.pullRequestDiff({...input,patch_only:true})).modified,null);
+    assert.match((await api.repositoryInfo(input)).avatar_url,/^https:.*avatar$/);
+    assert.match((await api.commitLinks({...input,commit:'abc'})).commit_url,/\/commit\/abc$/);
+  });
+}
