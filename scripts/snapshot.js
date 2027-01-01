@@ -1,5 +1,6 @@
 import { Script } from 'node:vm';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { connect } from '@yorkart/orbit-sdk/bridge';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { decodeBundle, filename, validateImProvider } from '@yorkart/orbit-sdk';
 
@@ -20,12 +21,13 @@ writeFileSync('dist/default-git.json', JSON.stringify({ api: 2, plugins, archive
 
 // Privileged, distribution-pinned programs. These are never registry downloads.
 const providers = {};
-for (const name of ['feishu', 'wechat']) {
+for (const name of readdirSync('providers').sort()) {
   const manifest = JSON.parse(readFileSync('providers/' + name + '/plugin.json'));
   const handlers = readFileSync('providers/' + name + '/backend.js', 'utf8');
-  if (manifest.api !== 2 || manifest.id !== 'builtin.' + name || manifest.settings !== name) throw Error('Invalid provider');
+  if (manifest.api !== 2 || manifest.id !== 'builtin.' + name || !manifest.origin || !/^[a-z][a-z0-9_-]{0,31}$/u.test(name)) throw Error('Invalid provider');
   const api = new Script('(' + handlers + ')', { filename: name + '/backend.js' }).runInNewContext({}, { timeout: 1000 });
-  validateImProvider(manifest.capabilities, api, manifest.authentication);
-  providers[name] = { ...manifest, handlers };
+  validateImProvider(manifest.capabilities, api);
+  const html = '<script>window.orbit=(' + connect.toString() + ')()</script>' + readFileSync('providers/' + name + '/index.html','utf8');
+  providers[name] = { ...manifest, handlers, frontend: { html, size: 'medium' } };
 }
 writeFileSync('dist/providers.json', JSON.stringify(providers, null, 2) + '\n');

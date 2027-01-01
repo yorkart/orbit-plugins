@@ -4,9 +4,7 @@
   "type": "connector",
   "source": "builtin",
   "name": "Feishu",
-  "authentication": "app_secret",
-  "settings": "feishu",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "capabilities": [
     "message.send",
     "message.listen",
@@ -16,9 +14,29 @@
     "message.context",
     "message.attachment",
     "chat.list",
-    "chat.members"
+    "chat.members",
+    "auth.connect"
   ],
-  "transport": {
-    "origin": "https://open.feishu.cn"
+  "origin": "https://open.feishu.cn",
+  "policy": {
+    "tool": {
+      "package": "@larksuite/cli",
+      "binary": "lark-cli",
+      "installEnv": {
+        "LARK_CLI_RUN": "true"
+      },
+      "env": {
+        "LARKSUITE_CLI_CONFIG_DIR": "$profile",
+        "LARKSUITE_CLI_DATA_DIR": "$data",
+        "LARKSUITE_CLI_NO_UPDATE_NOTIFIER": "1",
+        "LARKSUITE_CLI_NO_SKILLS_NOTIFIER": "1"
+      },
+      "installer": "scripts/install.js",
+      "files": [
+        "package.json",
+        "checksums.txt",
+        "scripts/install.js"
+      ]
+    }
   }
 }

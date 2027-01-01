@@ -4,15 +4,21 @@
   "type": "connector",
   "source": "builtin",
   "name": "WeChat",
-  "authentication": "qr",
-  "settings": "wechat",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "capabilities": [
     "message.send",
-    "auth.qr",
-    "session.refresh"
+    "session.refresh",
+    "auth.connect"
   ],
-  "transport": {
-    "origin": "https://ilinkai.weixin.qq.com"
+  "origin": "https://ilinkai.weixin.qq.com",
+  "policy": {
+    "domains": [
+      "weixin.qq.com"
+    ],
+    "headers": [
+      "ilink-app-id",
+      "ilink-app-clientversion",
+      "authorizationtype"
+    ]
   }
 }

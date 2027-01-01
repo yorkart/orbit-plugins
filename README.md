@@ -4,7 +4,7 @@ This repository maintains the Orbit Plugin API v2 implementations.
 `plugins/` builds installable GitHub, GitLab, Feishu Bot and WeCom Bot packages.
 `providers/` supplies the pinned Feishu application and personal WeChat programs.
 The SDK performs network and command I/O in a dedicated worker per connection.
-Only the pinned provider can use the managed Feishu tool and profile. The server
+The distribution manifest grants the pinned Feishu program its isolated CLI profile. The server
 authorizes calls, selects credentials and owns durable consumer offsets.
 
 ## Use
@@ -19,9 +19,13 @@ For message delivery, create or reuse connections in **Settings → Notification
 
 The provider manifests declare the public operations that Orbit can call.
 The snapshot build validates every declared operation and authentication
-handler against the SDK map. The Feishu profile uses `app_secret` and the
-WeChat profile uses `qr`. The latter checks that a restored scan matches
-the existing account and user before returning a restoration result.
+handler against the SDK map. Both programs implement the SDK's authentication contract.
+Feishu verifies the application, sets up its private tool profile and checks
+the bot identity. WeChat verifies the account and scanner during restoration.
+An opaque continuation carries pending scan state. Only the prompt reaches
+the plugin settings frame. Add a provider directory with a manifest, handlers
+and settings HTML to the distribution build. Ordinary IM plugins can use
+the same operations in registry packages without any host tool privileges.
 
 | Program | Notifications | Subscriptions | Other operations |
 | --- | --- | --- | --- |
@@ -34,8 +38,30 @@ and normalizes context rows, image references and delivery receipts before
 they cross the worker boundary. It omits the bot's own messages from
 history while retaining explicit deletions and per-item failures. Replies,
 reactions and downloads receive the original chat ID. A failed reaction cannot substitute for a
-text reply. WeChat's `receive` handles session refresh and never publishes
+text reply. WeChat's `refresh` handles session refresh and never publishes
 assistant events.
+
+## Adding an IM plugin
+
+For an ordinary platform, ship a registry package with its settings page,
+origin, capability list and handlers. The page calls `orbit.saveConfig` and
+responds to prompts via `orbit.continueAuth` or `orbit.cancelAuth`. The
+`authenticate` handler may return a prompt with private continuation state.
+A verified result supplies the stable account and optionally an opaque
+credential. The independent `identity` check must agree before publication.
+
+Declare `session.refresh` for background maintenance. Implement one bounded
+`refresh` call and a read-only `session` query. Keep tokens in `this.secrets`
+and cursors in `this.storage`. Only `message.listen` produces subscription events.
+Check a notification with `orbit.testDelivery()` and record a user response
+using `orbit.receipt(testId, received)`.
+
+A reviewed distribution program may additionally declare an installer and
+profile environment or restricted HTTPS subdomains and headers in `policy`.
+The build discovers each directory in `providers/` and embeds the SDK bridge.
+Registry metadata cannot grant these privileges. Previous app and scanner
+bindings are discarded on upgrade. Create new connections and explicitly
+select each notification destination and subscription.
 
 ## Build
 
@@ -68,8 +94,8 @@ and a terminal result or error. It never requests an operation from the server.
   paged discovery, history, live events, attachments, cards and replies. It
   emits readiness and normalized IM messages through `this.emit`.
 - The WeChat worker handles QR login, authenticated requests, direct scanner
-  context and stale-session detection. It returns an explicit retry decision.
-  The server persists invalidation before retrying with the same delivery ID.
+  context and stale-session detection. It updates its private context atomically
+  before retrying a stale send with the same delivery ID.
 
 ## Release
 

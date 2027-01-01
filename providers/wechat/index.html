@@ -1,0 +1,82 @@
+<style>
+  body { font: 14px system-ui; margin: 20px; color: #20354d; background: white }
+  [hidden] { display: none !important }
+  form,label { display: grid; gap: 8px }
+  form { gap: 18px }
+  input,button { font: inherit; padding: 10px; border: 1px solid #bccbd8; border-radius: 7px }
+  button { background: #165bc7; color: white; cursor: pointer }
+  output { color: #a33228 }
+  :root { color-scheme: light dark }
+  @media (prefers-color-scheme: dark) {
+    body { background: #25272a; color: #e8ebee }
+    input { border-color: #44484d; background: #1d1f21; color: inherit }
+    output { color: #ff9999 }
+  }
+  input { min-width: 0 }
+  button:disabled { opacity: .55 }
+</style>
+<form>
+  <button type="button" id="start" disabled>Connect WeChat · 微信扫码连接</button>
+  <output role="status"></output>
+  <img alt="WeChat QR code" hidden width="220" style="max-width:100%;margin:auto">
+  <label hidden>Verification code · 验证码<input inputmode="numeric" autocomplete="one-time-code"></label>
+  <button type="button" id="confirm" hidden>Confirm · 确认</button>
+  <button type="button" id="test" hidden>Send test message · 发送测试消息</button>
+  <div hidden><button type="button">Received · 已收到</button> <button type="button">Missing · 未收到</button></div>
+</form>
+<script>
+const el = selector => document.querySelector(selector);
+const start = el('#start'), output = el('output'), qr = el('img'), code = el('input');
+const confirm = el('#confirm'), test = el('#test'), buttons = el('div');
+const error = e => {
+  output.textContent = e.message;
+  start.disabled = false;
+  confirm.hidden = el('label').hidden = qr.hidden = true;
+};
+el('form').onsubmit = event => {
+  event.preventDefault();
+  if (!confirm.hidden) confirm.click();
+};
+function receipt(record) {
+  buttons.hidden = record?.receipt !== 'sent';
+  if (record?.receipt === 'confirmed') output.textContent = 'Received · 已收到';
+  if (record?.receipt === 'missing') output.textContent = 'Missing · 未收到';
+  buttons.querySelectorAll('button').forEach((button,i) => button.onclick = async () => {
+    try {
+      await orbit.receipt(record.test_id,i === 0);
+      buttons.hidden = true;
+      output.textContent = i ? 'Missing · 未收到' : 'Received · 已收到';
+    } catch(e) {error(e)}
+  });
+}
+async function step(result) {
+  if (!result.prompt) return orbit.close();
+  const {text,qr_image,input} = result.prompt;
+  output.textContent = text;
+  if (qr_image) {qr.src = qr_image;qr.hidden = false;}
+  confirm.hidden = el('label').hidden = !input;
+  if (input) {
+    code.value = '';code.focus();
+    confirm.onclick = () => {confirm.hidden = true; orbit.continueAuth(code.value).then(step).catch(error)};
+  } else setTimeout(() => orbit.continueAuth().then(step).catch(error), 1200);
+}
+orbit.ready().then(async () => {
+  const {revision,configured} = await orbit.getConfig();
+  start.disabled = false;
+  start.onclick = () => {
+    start.disabled = true;
+    test.hidden = buttons.hidden = true;
+    orbit.saveConfig({},revision).then(step).catch(error);
+  };
+  if (!configured) return;
+  test.hidden = false;
+  test.onclick = async () => {
+    test.disabled = true; buttons.hidden = true;
+    try {const result = await orbit.testDelivery(); output.textContent = result.message; receipt(result.verification);}
+    catch(e) {error(e)} finally {test.disabled = false}
+  };
+  const state = await orbit.session();
+  output.textContent = state.ready ? 'Ready · 已就绪' : 'Send the bot a message · 请先向机器人发消息';
+  receipt(state.verification);
+}).catch(error);
+</script>

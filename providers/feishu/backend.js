@@ -67,7 +67,6 @@
     function queryString(values) {
         return Object.entries(values).map(([key, value])=>key + '=' + encodeURIComponent(value)).join('&');
     }
-    const text = (key)=>key;
     class FeishuFormatError extends Error {
     }
     const field = (value, name)=>{
@@ -279,7 +278,7 @@
         ];
         const reserve = byteLength(message.body);
         const fits = (body)=>size(request(body, reserve, reserve)) <= maximum;
-        if (!fits('')) throw new Error(text('im.feishu_notification_metadata_is_too_long_for_a_card'));
+        if (!fits('')) throw new Error("Feishu notification metadata is too long for a card");
         const fences = new Fences(message.body);
         const fragments = [];
         let start = 0;
@@ -303,7 +302,7 @@
                 else high = middle;
             }
             let end = boundaries[low];
-            if (end <= start) throw new Error(text('im.feishu_notification_metadata_leaves_no_room_for_the_conclusion'));
+            if (end <= start) throw new Error("Feishu notification metadata leaves no room for the conclusion");
             if (end < message.body.length) {
                 const fragment = message.body.slice(start, end);
                 const paragraph = fragment.lastIndexOf('\n\n');
@@ -313,15 +312,15 @@
             }
             const delimiter = fences.lines.find((line)=>line.start < end && end < line.end);
             if (delimiter) end = delimiter.start;
-            if (end <= start) throw new Error(text('im.a_code_fence_line_in_the_conclusion_is_too'));
+            if (end <= start) throw new Error("A code fence line in the conclusion is too long to split");
             const fragment = fences.fragment(message.body, start, end);
-            if (!fits(fragment)) throw new Error(text('im.a_code_fence_in_the_conclusion_is_too_long'));
+            if (!fits(fragment)) throw new Error("A code fence in the conclusion is too long for a card");
             fragments.push(fragment);
             start = end;
         }
         return fragments.map((fragment, index)=>{
             const part = request(fragment, index + 1, fragments.length);
-            if (size(part) > maximum) throw new Error(text('im.feishu_card_exceeds_size_limit'));
+            if (size(part) > maximum) throw new Error("Feishu card exceeds size limit");
             return part;
         });
     }
@@ -362,7 +361,17 @@
             await this.command({ args: ['config','init','--app-id',app,'--app-secret-stdin','--lang','en'], input: secret + '\n' });
             await this.command({ args: ['config','strict-mode','bot','--global'] });
         },
-        async authenticate({ appId, secret }) {
+        async authenticate({ config, secret }) {
+            const appId = config.app_id;
+            if (typeof appId !== 'string' || typeof secret !== 'string' || !/^[a-zA-Z0-9_]{1,128}$/u.test(appId) || !/^\S{1,512}$/u.test(secret))
+                fail('Enter the App ID and App Secret.', 'configuration');
+            const remote = await this.checkApp({appId,secret});
+            await this.setup({app:appId,secret});
+            const account = await this.identity({ config });
+            if (JSON.stringify([appId,remote.id]) !== account.id) fail('Feishu bot identity changed during verification', 'configuration');
+            return {state:'verified',account};
+        },
+        async checkApp({ appId, secret }) {
             const token = await this.http({ path: '/open-apis/auth/v3/tenant_access_token/internal', method: 'POST',
                 body: { app_id: appId, app_secret: secret } });
             if (token.code !== 0) throw Error();
@@ -381,7 +390,7 @@
             if (!/strict-mode:\s*bot\b/u.test(await this.command({ args: ['config','strict-mode'] })))
                 fail('Feishu CLI must use bot-only authentication', 'configuration');
             const { data: bot } = await this.api({ path: '/open-apis/bot/v3/info/' });
-            return { id: field(bot.open_id, 'bot ID'), name: String(bot.app_name ?? '') };
+            return { id: JSON.stringify([app,field(bot.open_id, 'bot ID')]), name: String(bot.app_name ?? '') };
         },
         async attachment({ messageId, key }) {
             if (!/^om_[a-zA-Z0-9_-]+$/u.test(messageId) || !/^img_[a-zA-Z0-9_-]+$/u.test(key)) throw Error();
@@ -464,10 +473,10 @@
             });
             const { owner } = response.data.app;
             if (owner.type !== 2) return {
-                problem: 'im.the_feishu_app_owner_is_not_an_internal_member'
+                problem: "The Feishu app owner is not an internal member. Configure an enterprise custom app bot."
             };
             if (typeof owner.owner_id !== 'string' || !/^ou_.+/.test(owner.owner_id)) return {
-                problem: 'im.feishu_did_not_return_a_valid_owner_open_id'
+                problem: "Feishu did not return a valid owner Open ID"
             };
             const cards = this.cards({
                 message,
@@ -478,7 +487,7 @@
             for (const [index, body] of cards.entries()){
                 if (index) await this.delay(250);
                 try { await this.api({ path: '/open-apis/im/v1/messages?receive_id_type=open_id', body }); }
-                catch { return { problem: 'im.failed_to_send_feishu_card', params: { auto0: index + 1, p1: cards.length } }; }
+                catch { return { problem: 'Failed to send Feishu card (' + (index + 1) + '/' + cards.length + ')' }; }
             }
             return true;
         },
@@ -591,6 +600,11 @@
     // Only the public entry point translates sanitized failures to a result.
     return Object.fromEntries(Object.keys(api).map(key => [key, async function (input) {
         const local = Object.assign(Object.create(this), api);
+        if (input?.account && input.config) {
+            const [app_id,id] = JSON.parse(input.account.id);
+            if (app_id !== input.config.app_id) throw Error();
+            input.account = {app_id,id};
+        }
         try { return await api[key].call(local, input); }
         catch (error) {
             if (error instanceof CliError) return { fault: error.fault };
