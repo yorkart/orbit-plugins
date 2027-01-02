@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { load } from './load.js';
 
 test('the packaged WeChat client uses native HTTP and a bounded per-call context', async () => {
-  const plugin = decodeBundle(readFileSync('dist/orbit-wechat-4.0.0.orbit'));
+  const plugin = decodeBundle(readFileSync('dist/orbit-wechat-4.0.1.orbit'));
   const api = await load(plugin);
   let calls = 0;
   api.request = async (url, init) => {
@@ -23,7 +23,7 @@ test('the packaged WeChat client uses native HTTP and a bounded per-call context
 });
 
 test('Git classifies upstream errors without forwarding credentials or response bodies', async () => {
-  const api = await load(decodeBundle(readFileSync('dist/github-3.0.0.orbit')));
+  const api = await load(decodeBundle(readFileSync('dist/github-3.0.1.orbit')));
   api.request = async () => Response.json({ message:'PRIVATE' }, {status:403});
   await assert.rejects(dispatch(api, 'identity', {token:'PRIVATE'}, {
     platform:api.platform, signal:AbortSignal.timeout(1000), forward:async()=>{}, probe:true,

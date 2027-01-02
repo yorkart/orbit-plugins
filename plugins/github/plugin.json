@@ -15,7 +15,7 @@
       }
     ]
   },
-  "version": "3.0.0",
+  "version": "3.0.1",
   "origin": "https://api.github.com",
   "git": {
     "webOrigin": "https://github.com",

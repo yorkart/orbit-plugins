@@ -1,3 +1,4 @@
+import { imAttachmentChunkBytes as blockSize, ImFailure } from '@yorkart/orbit-sdk/im-events';
 import { Client, CTenantAccessToken, EventDispatcher, WSClient } from '@larksuiteoapi/node-sdk';
 import { createHash } from 'node:crypto';
 
@@ -15,7 +16,47 @@ const logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {} };
 
 export class RetryRead extends Error {}
 
-function options(host, { config, secret }, fail, fresh, retryRead) {
+// Message images and some file endpoints return the whole body even when a
+// range was requested. Keep just one block and stop early when the total is known.
+async function resourceBlock(response, offset, json) {
+    const { status, headers } = response;
+    const range = headers.get('content-range');
+    const partial = status === 206;
+    const match = /^bytes (\d+)-(\d+)\/(\d+)$/u.exec(range);
+    const start = partial ? 0 : offset;
+    const declared = headers.get('content-length');
+    const known = !headers.has('content-encoding') && /^\d+$/u.test(declared) ? Number(declared) : undefined;
+    const maxBody = partial ? blockSize : 100 * 1024 * 1024;
+    const invalid = () => new ImFailure('invalid', 'Invalid Feishu resource range');
+    const invalidRange = partial ? !match || Number(match[1]) !== offset : status !== 200 || range;
+    if (invalidRange || known !== undefined && known > maxBody) {
+        await response.body?.cancel();
+        throw invalid();
+    }
+    let length = 0;
+    const chunks = [], error = [];
+    for await (const part of response.body ?? []) {
+        if (json && offset && length + part.length <= 65536) error.push(part);
+        const from = Math.max(0, start - length);
+        const end = Math.min(part.length, start + blockSize - length);
+        if (end > from) chunks.push(Buffer.from(part.subarray(from,end)));
+        length += part.length;
+        if (length > maxBody || known !== undefined && length > known) throw invalid();
+        if (!partial && known !== undefined && length >= start + blockSize && known > length) break;
+    }
+    if (partial && Number(match[2]) !== offset + length - 1 || known !== undefined && length < start + blockSize && known !== length) throw invalid();
+    const total = partial ? Number(match[3]) : known ?? length;
+    const data = Buffer.concat(chunks);
+    if (json && total <= 65536) {
+        try {
+            const detail = JSON.parse((offset ? Buffer.concat(error) : data).toString('utf8'));
+            if (Number.isInteger(detail?.code) && detail.code && (detail.msg || detail.code >= 99990000)) return { error:detail };
+        } catch { /* Preserve non-JSON files with a JSON content type. */ }
+    }
+    return { chunk:{ offset, total, bytes:data.toString('base64') } };
+}
+
+function options(host, { config, secret, offset = 0 }, fail, fresh, retryRead) {
     let issued;
     const appId = config.app_id;
     const tokenKey = appId + '/tenantAccessToken';
@@ -47,12 +88,20 @@ function options(host, { config, secret }, fail, fresh, retryRead) {
             const authorization = headers.Authorization ?? headers.authorization;
             const request = {
                 path: route + (query ? '?' + query : ''), method: method.toUpperCase(),
-                ...(authorization && { headers: { authorization } }),
+                headers: { ...(authorization && { authorization }), ...(headers.Range && { range:headers.Range }) },
                 ...(method.toUpperCase() === 'POST' && { body: data }),
             };
-            const result = await host.http({ ...request, response: responseType === 'stream' ? 'bytes' : 'json-status' });
-            if ('bytes' in result) return { data: { readable: true, bytes: result.bytes }, headers: {} };
-            const response = result.data;
+            const result = await host.http({ ...request, response: responseType === 'stream' ? 'stream' : 'json-status' });
+            let response = result.data;
+            if (result.response) {
+                const { headers } = result.response;
+                // A token error can arrive with HTTP 200, even on a binary request.
+                const json = result.status === 200 && !headers.has('content-disposition') &&
+                    /application\/(?:[a-z0-9.+-]+\+)?json/i.test(headers.get('content-type') ?? '');
+                const { chunk, error } = await resourceBlock(result.response, offset, json);
+                if (chunk) return { data: { readable:true, chunk }, headers:{} };
+                response = error;
+            }
             if (responseType === 'stream' || response?.code !== 0 || result.status < 200 || result.status >= 300) {
                 if (authorization && (result.status === 401 || [99991661,99991663,99991668].includes(response?.code))) {
                     // A late failure must not evict another invocation's refreshed token.

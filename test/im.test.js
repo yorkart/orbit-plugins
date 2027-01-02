@@ -102,12 +102,12 @@ test('Official archives expose only supported IM operations', async () => {
 
 test('Feishu maps context and attachment references before crossing the provider boundary', async () => {
   const api = await program('feishu', async () => ({ data: { items: [{
-    message_id:'om_a', chat_id:'oc_team', body:{content:'{"text":"img_file"}'}, sender:{id:'ou_a',sender_type:'user'},
+    message_id:'om_a', chat_id:'oc_team', body:{content:'{"image_key":"img_file"}'}, sender:{id:'ou_a',sender_type:'user'},
     create_time:'123', private_field:'hidden',
   }] } }));
   const page = await api.context({meta:{chat_id:'oc_team',message_id:'om_a'},part:'message'});
   assert.deepEqual(JSON.parse(JSON.stringify(page.messages)), [
-    {id:'om_a',chat_id:'oc_team',text:'img_file',images:['img_file'],from:'ou_a',at:new Date(123).toISOString()},
+    {id:'om_a',chat_id:'oc_team',text:'',attachments:[{kind:'image',id:'img_file'}],from:'ou_a',at:new Date(123).toISOString()},
   ]);
 });
 

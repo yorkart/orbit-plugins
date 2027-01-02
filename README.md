@@ -28,12 +28,12 @@ the plugin settings frame. All IM packages use the same settings bridge.
 
 | Program | Notifications | Subscriptions | Other operations |
 | --- | --- | --- | --- |
-| Feishu | Yes | Yes | Replies, reactions, history, context, image downloads, chats and members |
+| Feishu | Yes | Yes | Replies, reactions, history, context, message attachments, chats and members |
 | Personal WeChat | Yes | No | QR pairing and refresh of the scanner's private delivery context |
 | WeCom Bot | Yes | No | Group webhook delivery |
 
 The Feishu program converts live events and history into the same `ImMessage`
-and normalizes context rows, image references and delivery receipts before
+and normalizes context rows, attachment references and delivery receipts before
 they cross the worker boundary. It omits the bot's own messages from
 history while retaining explicit deletions and per-item failures. Replies,
 reactions and downloads receive the original chat ID. A failed reaction cannot substitute for a
@@ -85,8 +85,20 @@ The 1 MiB limit applies to the encoded event, including the envelope. Oversized
 events fail delivery or the history page before acknowledgment. Both IM plugins
 throw SDK ImFailure errors with public guidance, a category, retry policy and
 an optional numeric API code. Never include upstream bodies or credentials.
-Text remains intact when an apparent image reference exceeds the ID or
-attachment count limit. Only standard IM operations are exposed. The
+
+Feishu 5 requires the SDK 4 attachment contract and a matching Server.
+Grant the bot `im:resource` and enable `message.attachment` for the connection.
+Live messages, history and context pages carry the same ordered `attachments`.
+The plugin handles standalone and rich-text images, files, audio and video.
+It uses the video file key even if the message has a poster. Literal keys stay
+in user text. Feishu cloud documents and links are outside this API.
+
+`readAttachment` resolves an authorized message and attachment on the current
+connection. It calls the message resource endpoint using the official client
+and validates the requested range. Each IPC response carries up to 4 MiB.
+For full responses the plugin retains only the requested block, and limits
+the upstream body to 100 MiB. A rejected token can trigger one fresh GET.
+A missing or denied resource never blocks reception of the message. The
 plugin awaits the worker's journaled emit before acknowledging a live
 message. Each subscriber maintains its own progress.
 
@@ -173,4 +185,4 @@ Host the generated registry.json or provide your own index following the SDK sch
 
 ## Git workbench
 
-GitHub and GitLab 3.0.0 declare `git.read` for authored review lists, detail, revision-pinned file diffs, commit links and repository avatars. Install the desired package and verify a Connector with repository read permissions. The workbench passes a canonical repository name, never a local checkout path. Tokens stay in the per-connection worker call. API headers, page cursors, missing discussions, checks and link formats are interpreted here. File requests must match the review's changed files. GitHub REST discussions with unavailable resolution state are marked unknown. GitLab uses the MR comparison refs and source project for fork changes.
+GitHub and GitLab declare `git.read` for authored review lists, detail, revision-pinned file diffs, commit links and repository avatars. Install the desired package and verify a Connector with repository read permissions. The workbench passes a canonical repository name, never a local checkout path. Tokens stay in the per-connection worker call. API headers, page cursors, missing discussions, checks and link formats are interpreted here. File requests must match the review's changed files. GitHub REST discussions with unavailable resolution state are marked unknown. GitLab uses the MR comparison refs and source project for fork changes.

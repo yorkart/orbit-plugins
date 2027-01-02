@@ -1,10 +1,10 @@
 import { connector } from '../../shared/connector.js';
-import { ImFailure, assertImEventSize, isImMessage, maxImIdLength, maxImImages } from '@yorkart/orbit-sdk/im-events';
+import { ImFailure, assertImEventSize, isImMessage, maxImIdLength, maxImAttachments, imAttachmentChunkBytes, isImAttachmentRead, isImAttachmentChunk } from '@yorkart/orbit-sdk/im-events';
 import { client, listen, RetryRead } from './client.js';
 
 const methods = (() => {
     // Only permissions used by this adapter may appear in diagnostics. Never echo arbitrary provider fields.
-    const diagnosticScopes = new Set(['im:chat', 'im:chat:read', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read',
+    const diagnosticScopes = new Set(['im:resource', 'im:chat', 'im:chat:read', 'im:chat:readonly', 'im:chat.group_info:readonly', 'im:chat.members:read',
       'im:message', 'im:message:readonly', 'im:message:send_as_bot', 'im:message:send', 'im:message.reactions:write_only', 'im:message.history:readonly',
       'im:message.group_at_msg:readonly', 'im:message.group_msg', 'im:message.p2p_msg:readonly',
       'im:message.group_at_msg.include_bot:readonly', 'im:message.group_msg.include_bot:read']);
@@ -12,7 +12,9 @@ const methods = (() => {
     /** Endpoint requirements are guidance, not a claim that the API identified a particular missing scope. */
     function permissionGuidance(method, path) {
       let required = '';
-      if (method === 'GET' && /\/chats\/[^/]+\/members$/u.test(path)) {
+      if (method === 'GET' && path.includes('/resources/')) {
+        required = 'Check im:resource to read message attachments.';
+      } else if (method === 'GET' && /\/chats\/[^/]+\/members$/u.test(path)) {
         required = 'Enable im:chat.members:read (View chat members), or use an already granted equivalent: im:chat:readonly, im:chat or im:chat.group_info:readonly. Group-member selection and sync need this access; configured startup sync must succeed before live reception starts.';
       } else if (method === 'GET' && path === '/open-apis/im/v1/chats') {
         required = 'Check im:chat:read (View group information), or an equivalent: im:chat:readonly, im:chat or im:chat.group_info:readonly. Without it, chat selection and group-member sync are unavailable.';
@@ -77,38 +79,55 @@ const methods = (() => {
             event.message_id
         ].filter((id)=>typeof id === 'string' && !!id).map((id)=>id.slice(0, maxImIdLength)).join('/');
     }
-    function images(text) {
-        const keys = [...new Set(text.match(/\bimg_[a-zA-Z0-9_-]+\b/gu) ?? [])];
-        // Plain text may contain strings resembling image keys. Preserve
-        // the text even when a candidate cannot be an attachment.
-        const images = keys.filter(key => key.length <= maxImIdLength).slice(0, maxImImages);
-        return images.length ? { images } : {};
-    }
-    // History and live payloads carry the same serialized IM content.
-    function contentText(value) {
-        let data = value;
-        try { data = JSON.parse(String(value)); } catch { /* Plain text. */ }
-        if (typeof data === 'string') return data;
-        if (typeof data?.text === 'string') return data.text;
+    // The same serialized message content arrives over WebSocket, history and context reads.
+    // A video can carry an image_key for its poster. Fetch the actual file.
+    const kinds = new Map([['img','image'], ['image','image'], ['file','file'],
+        ['audio','audio'], ['media','video'], ['video','video']]);
+    const validKey = (kind, id) => typeof id === 'string' && id.length <= maxImIdLength &&
+        (kind === 'image' ? /^img_[a-zA-Z0-9_-]+$/u : /^file_[a-zA-Z0-9_-]+$/u).test(id);
+    function messageContent(row) {
+        let data = row.body?.content ?? row.content ?? row.text ?? '';
+        try { data = JSON.parse(String(data)); } catch { /* Plain text. */ }
+        if (typeof data === 'string') return { text: data };
+        const attachments = new Map();
+        function add(node, kind) {
+            const id = kind === 'image' ? node.image_key : node.file_key;
+            if (!validKey(kind, id)) return '[Attachment unavailable]';
+            if (attachments.has(id)) return '';
+            if (attachments.size >= maxImAttachments) return '[Attachment unavailable]';
+            const name = typeof node.file_name === 'string' && node.file_name.replace(/[\x00-\x1f\x7f]/gu, '').slice(0, maxImIdLength);
+            const size = node.file_size ?? node.size;
+            const mimeType = node.mime_type;
+            attachments.set(id, { id, kind, ...(name && { name }),
+                ...(/^\d+$/u.test(String(size)) && Number.isSafeInteger(Number(size)) && { size:Number(size) }),
+                ...(typeof mimeType === 'string' && mimeType.length <= maxImIdLength &&
+                    /^[a-z0-9][\w.+-]*\/[a-z0-9][\w.+-]*$/iu.test(mimeType) && { mimeType }) });
+            return '';
+        }
         const post = data?.zh_cn ?? data?.en_us ?? data;
+        let text;
         if (Array.isArray(post?.content) && post.content.every(Array.isArray)) {
             const lines = post.content.map(line => line.map(node => {
                 if (node?.tag === 'at') return node.user_id ?? node.user_name ?? '';
-                if (node?.tag === 'img') return node.image_key ?? '';
+                if (kinds.has(node?.tag)) return add(node, kinds.get(node.tag));
                 if (node?.tag === 'a') return [node.text,node.href].filter(Boolean).join(' ');
                 return node?.text ?? JSON.stringify(node);
             }).join(''));
-            return [post.title,...lines].filter(Boolean).join('\n');
+            text = [post.title,...lines].filter(Boolean).join('\n');
+        } else {
+            const type = row.message_type ?? row.msg_type ?? (data?.file_key ? 'file' : data?.image_key ? 'image' : '');
+            if (kinds.has(type)) text = [data?.text,add(data ?? {},kinds.get(type))].filter(Boolean).join('\n');
+            else text = typeof data?.text === 'string' ? data.text : JSON.stringify(data) ?? '';
         }
-        return JSON.stringify(data) ?? '';
+        return attachments.size ? { text: text.trimEnd(), attachments: [...attachments.values()] } : { text };
     }
     function contextMessage(row) {
         const sender = row.sender ?? {};
-        const text = contentText(row.text ?? row.body?.content ?? '');
+        const content = messageContent(row);
         const timestamp = String(row.create_time ?? '');
         return { id: row.message_id, chat_id: row.chat_id, from: String(sender.open_bot_id ?? sender.id ?? ''),
             at: /^\d+$/u.test(timestamp) ? new Date(Number(timestamp)).toISOString() : timestamp,
-            text, ...images(text), ...(sender.sender_type && sender.sender_type !== 'user' && {bot:true}),
+            ...content, ...(sender.sender_type && sender.sender_type !== 'user' && {bot:true}),
             ...(row.deleted && {deleted:true}) };
     }
     function decodeMessage(value, account) {
@@ -121,7 +140,7 @@ const methods = (() => {
         ].includes(String(event.chat_type)) || ![
             'user',
             'bot'
-        ].includes(String(event.sender_type)) || typeof event.content !== 'string') throw new FeishuFormatError('Invalid Feishu event');
+        ].includes(String(event.sender_type))) throw new FeishuFormatError('Invalid Feishu event');
         const direct = event.chat_type === 'p2p';
         const mentions = Array.isArray(event.mentions) ? event.mentions.map(object) : [];
         const mentioned = mentions.some((mention)=>mention.id === account.id || mention.id === account.app_id);
@@ -129,7 +148,8 @@ const methods = (() => {
         const parent = String(event.parent_id || event.reply_to || '');
         const time = /^\d+$/u.test(String(event.create_time)) ? Number(event.create_time) : Date.parse(String(event.create_time));
         if (!Number.isFinite(time) || Math.abs(time) > 8.64e15) throw new FeishuFormatError('Invalid Feishu message time');
-        const text = mentions.reduce((text, mention)=>typeof mention.key === 'string' && mention.key && typeof mention.name === 'string' ? text.replaceAll(mention.key, `@${mention.name}`) : text, event.content);
+        const content = messageContent(event);
+        const text = mentions.reduce((text, mention)=>typeof mention.key === 'string' && mention.key && typeof mention.name === 'string' ? text.replaceAll(mention.key, `@${mention.name}`) : text, content.text);
         const result = {
             id,
             chat,
@@ -139,8 +159,8 @@ const methods = (() => {
             thread,
             parent,
             time,
+            ...content,
             text,
-            ...images(text),
             root: typeof event.root_id === 'string' ? event.root_id : '',
             human: event.sender_type === 'user'
         };
@@ -152,7 +172,6 @@ const methods = (() => {
         if (message.chat_id && message.chat_id !== chat) throw new Error('Feishu history crossed the requested chat');
         if (thread && message.thread_id && message.thread_id !== thread) throw new Error('Feishu history crossed the requested topic');
         if (message.deleted === true) return;
-        const content = contentText(object(message.body ?? {}).content ?? message.content ?? '');
         const sender = object(message.sender);
         return {
             ...message,
@@ -161,8 +180,7 @@ const methods = (() => {
             sender_id: sender.open_bot_id ?? sender.id ?? '',
             mentions: Array.isArray(message.mentions) ? message.mentions.map(m => ({ ...m, id: m?.id?.open_id ?? m?.id })) : [],
             sender_type: sender.sender_type === 'user' ? 'user' : 'bot',
-            thread_id: message.thread_id || thread || '',
-            content
+            thread_id: message.thread_id || thread || ''
         };
     }
     class Fences {
@@ -347,12 +365,18 @@ const methods = (() => {
             const { bot } = await this.client.request({ url: '/open-apis/bot/v3/info/', method: 'GET' });
             return { id: JSON.stringify([app,field(bot.open_id, 'bot ID')]), name: String(bot.app_name ?? '') };
         },
-        async attachment({ messageId, key }) {
-            if (!/^om_[a-zA-Z0-9_-]+$/u.test(messageId) || !/^img_[a-zA-Z0-9_-]+$/u.test(key)) throw Error();
+        async readAttachment(input) {
+            if (!isImAttachmentRead(input)) throw new ImFailure('invalid', 'Invalid attachment request');
+            const { messageId, attachment: { id, kind }, offset } = input;
+            const image = kind === 'image';
+            if (!/^om_[a-zA-Z0-9_-]+$/u.test(messageId) || !validKey(kind,id))
+                throw new ImFailure('invalid', 'Invalid Feishu resource');
             const file = await this.client.im.messageResource.get({
-                path: { message_id: messageId, file_key: key }, params: { type: 'image' },
-            });
-            return { bytes: file.getReadableStream().bytes };
+                path: { message_id:messageId, file_key:id }, params: { type:image ? 'image' : 'file' },
+            }, image ? {} : {headers:{Range:`bytes=${offset}-${offset + imAttachmentChunkBytes - 1}`}});
+            const { chunk } = file.getReadableStream();
+            if (!isImAttachmentChunk(chunk, offset)) throw new ImFailure('invalid', 'Incomplete Feishu attachment');
+            return chunk;
         },
         async listen(input) {
             await listen(this, input, apiFailure, async ({ message, sender }) => {
@@ -539,7 +563,7 @@ const methods = (() => {
             };
         }
     };
-    const reads = new Set(['attachment', 'chats', 'members', 'history', 'context']);
+    const reads = new Set(['readAttachment', 'chats', 'members', 'history', 'context']);
     const operations = Object.keys(api).filter(key => !['deliver', 'page'].includes(key));
     return Object.fromEntries(operations.map(key => [key, async function (input) {
         const local = Object.assign(Object.create(this), api);
