@@ -41,8 +41,7 @@ export async function request(options) {
       await this.report({ kind: 'checks', value: decision.checks });
     if (mode === 'json-status' && !git)
       return { status, data: response.ok ? await json(response, 4 * 1024 * 1024) : error };
-    if (mode === 'bytes' && (!response.ok || /application\/(?:[a-z0-9.+-]+\+)?json/i.test(response.headers.get('content-type') ?? '')))
-      return { status, data: response.ok ? await json(response, 65536).catch(() => null) : error };
+    if (mode === 'stream' && !git) return response.ok ? { status, response } : { status, data:error };
     if (!response.ok) {
       if (decision.optional) return null;
       if (decision.missing) return { missing: true };
@@ -52,9 +51,6 @@ export async function request(options) {
       throw new Failure({ kind: 'http', probe, status, forbidden: status === 403 && !!decision.forbidden, gone: !!decision.gone,
         delay: Number.isFinite(millis) ? millis : undefined,
         permissions: typeof permissions === 'string' && /^[a-z_,;= -]{1,512}$/u.test(permissions) ? permissions : undefined });
-    }
-    if (mode === 'bytes') {
-      return { bytes: (await readBody(response, 4 * 1024 * 1024)).toString('base64') };
     }
     const data = await json(response, 4 * 1024 * 1024);
     return Object.hasOwn(decision, 'next') ? { data, next: decision.next } : data;
